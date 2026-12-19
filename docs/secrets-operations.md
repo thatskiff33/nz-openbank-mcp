@@ -214,7 +214,11 @@ signs in again. Stored state stays readable as long as
 
 If `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` is not set (the startup log warns
 about this), the signing key also encrypts the state directory. Move to a
-separate state encryption key first (below), then rotate the signing key.
+separate state encryption key first (below), then rotate the signing key. If
+the signing key was exposed while it encrypted the state, do not carry it over
+as `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`: set a new state
+encryption key and follow "Rotate OAuth state encryption key after exposure"
+below.
 
 1. Generate a new key:
 

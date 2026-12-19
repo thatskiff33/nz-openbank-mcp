@@ -257,6 +257,12 @@ async def test_durable_storage_persists_and_unknown_key_reads_as_miss(tmp_path: 
     rotated = durable_client_storage(tmp_path, [NEW_STATE_KEY])
     assert await rotated.get(key="client-1", collection="clients") is None
 
+    directory = tmp_path / "oauth-proxy"
+    if os.name == "posix":
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    stored = b"".join(p.read_bytes() for p in directory.rglob("*") if p.is_file())
+    assert b'client-1"}' not in stored
+
 
 async def test_previous_state_key_reads_while_writes_use_current(tmp_path: Path) -> None:
     old = durable_client_storage(tmp_path, [STATE_KEY])
@@ -269,12 +275,6 @@ async def test_previous_state_key_reads_while_writes_use_current(tmp_path: Path)
     current_only = durable_client_storage(tmp_path, [NEW_STATE_KEY])
     assert await current_only.get(key="after", collection="clients") == {"v": 2}
     assert await current_only.get(key="before", collection="clients") is None
-
-    directory = tmp_path / "oauth-proxy"
-    if os.name == "posix":
-        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
-    stored = b"".join(p.read_bytes() for p in directory.rglob("*") if p.is_file())
-    assert b'client-1"}' not in stored
 
 
 @pytest.mark.parametrize(
