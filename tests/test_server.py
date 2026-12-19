@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -656,16 +657,24 @@ def test_main_reports_a_bad_env_file_in_one_line(
 
 
 def test_main_keeps_a_quoted_value_on_one_line(
-    fake_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    fake_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("AKAHU_ENV_FILE", "/no/such\n\x1b[2Jfile.env")
+    # Built from tmp_path so the path is absolute on Windows too, and the
+    # message reaches the "does not name a file" check that quotes it.
+    missing = tmp_path / "no\n\x1b[2Jfile.env"
+    monkeypatch.setenv("AKAHU_ENV_FILE", str(missing))
 
     lines = _exit_with_settings_error("main", capsys)
 
-    assert lines == [
+    assert len(lines) == 1
+    assert lines[0].startswith(
         "nz-openbank-mcp: invalid setting: AKAHU_ENV_FILE does not name a file: "
-        "/no/such ?[2Jfile.env"
-    ]
+    )
+    assert lines[0].endswith("no ?[2Jfile.env")
+    assert "\x1b" not in lines[0]
 
 
 def test_http_main_reports_a_weak_bearer_token_without_its_value(
