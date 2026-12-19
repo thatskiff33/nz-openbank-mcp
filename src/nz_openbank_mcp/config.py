@@ -20,7 +20,14 @@ from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import (
     BaseSettings,
     DotEnvSettingsSource,
@@ -37,6 +44,12 @@ MIN_JWT_SIGNING_KEY_BYTES = 32
 # characters than this; a repeated or patterned one does not.
 MIN_SECRET_DISTINCT_CHARS = 10
 KEYGEN_HINT = "Generate one with `openssl rand -base64 48`."
+# Each host takes credentials differently; see "Packaging" in AGENTS.md.
+AKAHU_CREDENTIALS_HELP = (
+    "Set AKAHU_APP_TOKEN and AKAHU_USER_TOKEN in the plugin settings (Claude Code, "
+    "Cursor), the extension settings (Claude Desktop) or the environment that "
+    "launches the server (Codex, Grok Build, uvx), then restart the server."
+)
 DEFAULT_ALLOWED_REDIRECT_URIS = (
     "https://claude.ai/api/mcp/auth_callback",
     "https://claude.com/api/mcp/auth_callback",
@@ -55,6 +68,10 @@ _MAX_PORT = 65535
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 
+class EnvFileError(ValueError):
+    """AKAHU_ENV_FILE names a path that cannot be used."""
+
+
 def explicit_env_file() -> Path | None:
     """The env file named by AKAHU_ENV_FILE, or None when unset."""
     raw = os.environ.get(ENV_FILE_VAR, "").strip()
@@ -62,17 +79,17 @@ def explicit_env_file() -> Path | None:
         return None
     path = Path(raw)
     if not path.is_absolute():
-        raise ValueError(f"{ENV_FILE_VAR} must be an absolute path")
+        raise EnvFileError(f"{ENV_FILE_VAR} must be an absolute path")
     if not path.is_file():
-        raise ValueError(f"{ENV_FILE_VAR} does not name a file: {path}")
+        raise EnvFileError(f"{ENV_FILE_VAR} does not name a file: {path}")
     # Windows reports every file as group/other writable, so the mode check is
     # POSIX only. A literal sys.platform test lets mypy skip os.getuid on Windows.
     if sys.platform != "win32":
         st = path.stat()
         if st.st_mode & 0o022:
-            raise ValueError(f"{ENV_FILE_VAR} must not be writable by group or others: {path}")
+            raise EnvFileError(f"{ENV_FILE_VAR} must not be writable by group or others: {path}")
         if st.st_uid not in (0, os.getuid()):
-            raise ValueError(f"{ENV_FILE_VAR} must be owned by root or the current user: {path}")
+            raise EnvFileError(f"{ENV_FILE_VAR} must be owned by root or the current user: {path}")
     return path
 
 
@@ -158,22 +175,22 @@ class AkahuConfig(_Settings):
         """Require HTTPS to the Akahu API host unless a custom host is opted in."""
         value = value.strip()
         if any(ch.isspace() or not ch.isprintable() for ch in value):
-            raise ValueError("base_url must not contain whitespace or control characters")
+            raise ValueError("AKAHU_BASE_URL must not contain whitespace or control characters")
         if "?" in value:
-            raise ValueError("base_url must not include a query string")
+            raise ValueError("AKAHU_BASE_URL must not include a query string")
         if "#" in value:
-            raise ValueError("base_url must not include a fragment")
+            raise ValueError("AKAHU_BASE_URL must not include a fragment")
         parsed = urlsplit(value)
         if parsed.scheme != "https":
-            raise ValueError("base_url must use https")
+            raise ValueError("AKAHU_BASE_URL must use https")
         if not parsed.hostname:
-            raise ValueError("base_url must include a host")
+            raise ValueError("AKAHU_BASE_URL must include a host")
         if parsed.username is not None or parsed.password is not None:
-            raise ValueError("base_url must not include credentials")
+            raise ValueError("AKAHU_BASE_URL must not include credentials")
         on_akahu = parsed.hostname == AKAHU_API_HOST and parsed.port in (None, 443)
         if not on_akahu and not custom_base_url_allowed():
             raise ValueError(
-                f"base_url must be on https://{AKAHU_API_HOST}; set "
+                f"AKAHU_BASE_URL must be on https://{AKAHU_API_HOST}; set "
                 f"{ALLOW_CUSTOM_BASE_URL_VAR}=true in the process environment "
                 "to use another host"
             )
@@ -184,7 +201,7 @@ class AkahuConfig(_Settings):
         """Reject AKAHU_READ_ONLY=true combined with AKAHU_AUTOMATION_BYPASS=true."""
         if self.automation_bypass and self.read_only:
             raise ValueError(
-                "automation_bypass=true requires read_only=false. Either set "
+                "AKAHU_AUTOMATION_BYPASS=true requires AKAHU_READ_ONLY=false. Either set "
                 "AKAHU_READ_ONLY=false to enable writes, or "
                 "AKAHU_AUTOMATION_BYPASS=false to silence this error."
             )
@@ -202,6 +219,24 @@ class AkahuConfig(_Settings):
             "Authorization": f"Bearer {self.user_token.get_secret_value()}",
             "X-Akahu-Id": self.app_token.get_secret_value(),
         }
+
+
+def settings_error_lines(exc: ValidationError | EnvFileError) -> list[str]:
+    """One line per problem, naming the variable to fix and never its value."""
+    if isinstance(exc, EnvFileError):
+        return [str(exc)]
+    lines = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False):
+        message = " ".join(error["msg"].removeprefix("Value error, ").split())
+        if error["loc"]:
+            # Fields with an alias report the alias; AkahuConfig fields report the
+            # bare field name, which takes the AKAHU_ prefix.
+            field = str(error["loc"][0])
+            var = f"AKAHU_{field}".upper() if field in AkahuConfig.model_fields else field
+            if var not in message:
+                message = f"{var}: {message}"
+        lines.append(message)
+    return lines
 
 
 @cache
@@ -289,7 +324,7 @@ class McpHttpConfig(_Settings):
     def _validate_path(cls, value: str) -> str:
         """Require FastMCP's internal HTTP path to be absolute."""
         if not value.startswith("/"):
-            raise ValueError("http path must start with /")
+            raise ValueError("NZ_OPENBANK_MCP_HTTP_PATH must start with /")
         return value
 
     @field_validator("allowed_hosts")
@@ -300,7 +335,8 @@ class McpHttpConfig(_Settings):
             match = _HOST_ENTRY.fullmatch(entry)
             if match is None or (match.group(1) and not 1 <= int(match.group(1)) <= _MAX_PORT):
                 raise ValueError(
-                    "allowed host must be host or host:port, without scheme, path or "
+                    "NZ_OPENBANK_MCP_ALLOWED_HOSTS entries must be host or host:port, "
+                    "without scheme, path or "
                     f"wildcard (use the punycode form of an international name): {entry}"
                 )
         return value
@@ -317,15 +353,16 @@ class McpHttpConfig(_Settings):
             return self
         token = self.bearer_token.get_secret_value()
         if not token:
-            raise ValueError("mcp bearer token is required for HTTP bearer mode")
+            raise ValueError("NZ_OPENBANK_MCP_BEARER_TOKEN is required for HTTP bearer mode")
         if len(token) < MIN_BEARER_TOKEN_LENGTH:
             raise ValueError(
-                f"mcp bearer token must be at least {MIN_BEARER_TOKEN_LENGTH} characters"
+                "NZ_OPENBANK_MCP_BEARER_TOKEN must be at least "
+                f"{MIN_BEARER_TOKEN_LENGTH} characters"
             )
         if not all("!" <= ch <= "~" for ch in token):
-            raise ValueError("mcp bearer token must be visible ASCII with no spaces")
+            raise ValueError("NZ_OPENBANK_MCP_BEARER_TOKEN must be visible ASCII with no spaces")
         if _low_diversity(token):
-            raise ValueError(f"mcp bearer token looks low-entropy. {KEYGEN_HINT}")
+            raise ValueError(f"NZ_OPENBANK_MCP_BEARER_TOKEN looks low-entropy. {KEYGEN_HINT}")
         return self
 
 
@@ -425,44 +462,44 @@ class McpOAuthConfig(_Settings):
             return value
         parsed = urlsplit(value)
         if parsed.scheme != "https":
-            raise ValueError("oauth public base url must use https")
+            raise ValueError("NZ_OPENBANK_MCP_PUBLIC_BASE_URL must use https")
         if not parsed.netloc:
-            raise ValueError("oauth public base url must include a host")
+            raise ValueError("NZ_OPENBANK_MCP_PUBLIC_BASE_URL must include a host")
         match = _HOST_ENTRY.fullmatch(parsed.netloc.lower())
         if match is None:
             raise ValueError(
-                "oauth public base url must have a plain host or host:port, without "
+                "NZ_OPENBANK_MCP_PUBLIC_BASE_URL must have a plain host or host:port, without "
                 "credentials or wildcards"
             )
         if match.group(1) and not 1 <= int(match.group(1)) <= _MAX_PORT:
             raise ValueError(
-                f"oauth public base url port must be 1 to {_MAX_PORT}: {match.group(1)}"
+                f"NZ_OPENBANK_MCP_PUBLIC_BASE_URL port must be 1 to {_MAX_PORT}: {match.group(1)}"
             )
         if parsed.query:
-            raise ValueError("oauth public base url must not include a query string")
+            raise ValueError("NZ_OPENBANK_MCP_PUBLIC_BASE_URL must not include a query string")
         if parsed.fragment:
-            raise ValueError("oauth public base url must not include a fragment")
+            raise ValueError("NZ_OPENBANK_MCP_PUBLIC_BASE_URL must not include a fragment")
         return value.rstrip("/")
 
     @model_validator(mode="after")
     def _require_oauth_fields(self) -> Self:
         """Reject OAuth startup without Google credentials and an allowlist."""
         if not self.google_client_id:
-            raise ValueError("google oauth client id is required for HTTP oauth mode")
+            raise ValueError("NZ_OPENBANK_MCP_GOOGLE_CLIENT_ID is required for HTTP oauth mode")
         if not self.google_client_secret.get_secret_value().strip():
-            raise ValueError("google oauth client secret is required for HTTP oauth mode")
+            raise ValueError("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET is required for HTTP oauth mode")
         if not self.public_base_url:
-            raise ValueError("oauth public base url is required for HTTP oauth mode")
+            raise ValueError("NZ_OPENBANK_MCP_PUBLIC_BASE_URL is required for HTTP oauth mode")
         for email in self.allowed_user_set:
             if "@" not in email or email.startswith("@") or email.endswith("@"):
-                raise ValueError("oauth allowed users must be email addresses")
+                raise ValueError("NZ_OPENBANK_MCP_ALLOWED_USERS must list email addresses")
         for domain in self.allowed_domain_set:
             if not domain or "@" in domain or "/" in domain:
-                raise ValueError("oauth allowed domains must be bare domains")
+                raise ValueError("NZ_OPENBANK_MCP_ALLOWED_DOMAINS must list bare domains")
         if not self.allowed_user_set and not self.allowed_domain_set:
             raise ValueError(
-                "oauth allowlist is required for HTTP oauth mode. Set allowed users "
-                "or allowed domains."
+                "NZ_OPENBANK_MCP_ALLOWED_USERS or NZ_OPENBANK_MCP_ALLOWED_DOMAINS "
+                "is required for HTTP oauth mode"
             )
         _check_signing_key(self.jwt_signing_key.get_secret_value().strip())
         if not self.state_dir or not Path(self.state_dir).is_absolute():
@@ -470,7 +507,7 @@ class McpOAuthConfig(_Settings):
                 "NZ_OPENBANK_MCP_STATE_DIR must be an absolute path for HTTP oauth mode"
             )
         if not self.allowed_redirect_uri_list:
-            raise ValueError("oauth allowed redirect uris must not be empty")
+            raise ValueError("NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS must not be empty")
         for pattern in self.allowed_redirect_uri_list:
             _validate_redirect_pattern(pattern)
         return self
@@ -526,20 +563,30 @@ def _validate_redirect_pattern(pattern: str) -> None:
     else:
         host = netloc.rsplit(":", 1)[0].lower()
     if "@" in netloc or not host or parsed.query or parsed.fragment:
-        raise ValueError(f"oauth redirect uri pattern is not a plain URL: {pattern}")
+        raise ValueError(
+            f"NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS entry is not a plain URL: {pattern}"
+        )
     if "*" in host:
-        raise ValueError(f"oauth redirect uri pattern must not wildcard the host: {pattern}")
+        raise ValueError(
+            f"NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS entry must not wildcard the host: {pattern}"
+        )
     if parsed.scheme == "https":
         # FastMCP treats an empty or "/" pattern path as "any path on this host",
         # and its fnmatch "*" crosses "/", so https entries must be exact paths.
         if parsed.path in ("", "/"):
-            raise ValueError(f"oauth redirect uri pattern must include a path: {pattern}")
+            raise ValueError(
+                f"NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS entry must include a path: {pattern}"
+            )
         if "*" in parsed.path:
-            raise ValueError(f"oauth redirect uri pattern must not wildcard the path: {pattern}")
+            raise ValueError(
+                f"NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS entry must not wildcard the path: {pattern}"
+            )
         return
     if parsed.scheme == "http" and host in _LOOPBACK_HOSTS:
         return
-    raise ValueError(f"oauth redirect uri pattern must be https or http loopback: {pattern}")
+    raise ValueError(
+        f"NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS entry must be https or http loopback: {pattern}"
+    )
 
 
 def _normalise_domain(value: str) -> str:

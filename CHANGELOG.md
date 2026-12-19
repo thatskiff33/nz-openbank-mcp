@@ -4,6 +4,18 @@ Notable changes per release. Full notes and downloads are on the
 [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- The startup log warns when `AKAHU_APP_TOKEN` or `AKAHU_USER_TOKEN` is
+  missing. The server still starts, so a host can list its tools, and the
+  error from a tool call now says where tokens go for each kind of install.
+- An invalid setting now stops both entrypoints with one line per problem on
+  stderr and exit status 2, instead of a Python traceback. Setting values are
+  never shown.
+- Settings errors name the environment variable to fix, for example
+  `NZ_OPENBANK_MCP_BEARER_TOKEN` or `AKAHU_BASE_URL`, instead of an internal
+  field name.
+
 ## 0.1.8 - 2026-11-07
 
 - New install route: the npm package `nz-openbank-mcp`

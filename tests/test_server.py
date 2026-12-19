@@ -549,6 +549,153 @@ def test_startup_banner_says_when_accounts_are_masked(
     assert "shown in full" not in blob
 
 
+@pytest.mark.parametrize("missing", ["AKAHU_APP_TOKEN", "AKAHU_USER_TOKEN"])
+def test_startup_banner_warns_when_tokens_are_missing(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, missing: str
+) -> None:
+    from nz_openbank_mcp.server import log_startup_banner
+
+    monkeypatch.delenv(missing)
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        log_startup_banner()
+    warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "tokens are missing" in warnings[0]
+    assert "plugin settings" in warnings[0]
+    assert "environment" in warnings[0]
+
+
+def test_startup_banner_does_not_warn_when_tokens_are_set(
+    fake_env: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    from nz_openbank_mcp.server import log_startup_banner
+
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        log_startup_banner()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_main_starts_without_tokens(fake_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Missing tokens must not stop startup, so a host can still list the tools."""
+    from nz_openbank_mcp import server
+
+    monkeypatch.delenv("AKAHU_APP_TOKEN")
+    monkeypatch.delenv("AKAHU_USER_TOKEN")
+    ran: list[bool] = []
+    monkeypatch.setattr(server.FastMCP, "run", lambda self, **_: ran.append(True))
+    server.main()
+    assert ran == [True]
+
+
+def _exit_with_settings_error(entrypoint: str, capsys: pytest.CaptureFixture[str]) -> list[str]:
+    """Run an entrypoint that must refuse its settings; return its stderr lines."""
+    from nz_openbank_mcp import server
+
+    with pytest.raises(SystemExit) as excinfo:
+        getattr(server, entrypoint)()
+    assert excinfo.value.code == 2
+    # `from None` keeps a ValidationError traceback out of any crash report.
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "Traceback" not in err
+    assert "errors.pydantic.dev" not in err
+    return err.splitlines()
+
+
+@pytest.mark.parametrize("entrypoint", ["main", "http_main"])
+def test_entrypoints_reject_bypass_while_read_only_in_one_line(
+    fake_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    entrypoint: str,
+) -> None:
+    monkeypatch.setenv("AKAHU_AUTOMATION_BYPASS", "true")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_BEARER_TOKEN", BEARER)
+
+    lines = _exit_with_settings_error(entrypoint, capsys)
+
+    program = "nz-openbank-mcp" if entrypoint == "main" else "nz-openbank-mcp-http"
+    assert lines == [
+        f"{program}: invalid setting: AKAHU_AUTOMATION_BYPASS=true requires "
+        "AKAHU_READ_ONLY=false. Either set AKAHU_READ_ONLY=false to enable writes, or "
+        "AKAHU_AUTOMATION_BYPASS=false to silence this error."
+    ]
+    assert "app_token_test" not in "\n".join(lines)
+
+
+def test_main_reports_each_bad_setting_by_variable_without_its_value(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AKAHU_READ_ONLY", "secret-looking-value")
+    monkeypatch.setenv("AKAHU_REQUEST_TIMEOUT", "999")
+    monkeypatch.setenv("AKAHU_BASE_URL", "http://api.akahu.io/v1")
+
+    lines = _exit_with_settings_error("main", capsys)
+
+    prefix = "nz-openbank-mcp: invalid setting: "
+    assert len(lines) == 3
+    # A message that already names its variable is not prefixed with it again.
+    assert lines[0] == f"{prefix}AKAHU_BASE_URL must use https"
+    assert lines[1].startswith(f"{prefix}AKAHU_READ_ONLY: ")
+    assert lines[2].startswith(f"{prefix}AKAHU_REQUEST_TIMEOUT: ")
+    blob = "\n".join(lines)
+    for value in ("secret-looking-value", "999", "app_token_test", "user_token_test"):
+        assert value not in blob
+
+
+def test_main_reports_a_bad_env_file_in_one_line(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AKAHU_ENV_FILE", "relative.env")
+
+    lines = _exit_with_settings_error("main", capsys)
+
+    assert lines == ["nz-openbank-mcp: invalid setting: AKAHU_ENV_FILE must be an absolute path"]
+
+
+def test_http_main_reports_a_weak_bearer_token_without_its_value(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NZ_OPENBANK_MCP_BEARER_TOKEN", "short-bearer-secret")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_HTTP_PORT", "0")
+
+    lines = _exit_with_settings_error("http_main", capsys)
+
+    assert lines == [
+        "nz-openbank-mcp-http: invalid setting: NZ_OPENBANK_MCP_HTTP_PORT: "
+        "Input should be greater than or equal to 1"
+    ]
+    monkeypatch.setenv("NZ_OPENBANK_MCP_HTTP_PORT", "8091")
+
+    lines = _exit_with_settings_error("http_main", capsys)
+
+    assert lines == [
+        "nz-openbank-mcp-http: invalid setting: NZ_OPENBANK_MCP_BEARER_TOKEN must be at "
+        "least 32 characters"
+    ]
+
+
+def test_http_main_reports_bad_oauth_settings_without_secrets(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NZ_OPENBANK_MCP_AUTH_MODE", "oauth")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_ID", "google-client")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", "google-secret-value")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_PUBLIC_BASE_URL", "https://mcp.example.com/mcp")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_ALLOWED_USERS", "owner@example.com")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_JWT_SIGNING_KEY", "too-short-signing-secret")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_STATE_DIR", STATE_DIR)
+
+    lines = _exit_with_settings_error("http_main", capsys)
+
+    assert len(lines) == 1
+    assert "NZ_OPENBANK_MCP_JWT_SIGNING_KEY of at least 32 bytes" in lines[0]
+    assert "google-secret-value" not in lines[0]
+    assert "too-short-signing-secret" not in lines[0]
+
+
 def test_configure_logging_suppresses_sensitive_http_client_logs() -> None:
     from nz_openbank_mcp.server import configure_logging
 

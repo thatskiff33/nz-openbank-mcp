@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+import sys
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -14,9 +15,18 @@ from urllib.parse import urlsplit
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 from key_value.aio.protocols import AsyncKeyValue
+from pydantic import ValidationError
 
 from nz_openbank_mcp import deps
-from nz_openbank_mcp.config import AKAHU_API_HOST, McpHttpConfig, McpOAuthConfig, get_config
+from nz_openbank_mcp.config import (
+    AKAHU_API_HOST,
+    AKAHU_CREDENTIALS_HELP,
+    EnvFileError,
+    McpHttpConfig,
+    McpOAuthConfig,
+    get_config,
+    settings_error_lines,
+)
 from nz_openbank_mcp.http_auth import (
     AllowlistedGoogleOAuthProvider,
     DurableOAuthStorage,
@@ -140,6 +150,11 @@ def http_guard_options(http_cfg: McpHttpConfig, oauth_cfg: McpOAuthConfig | None
 def log_startup_banner() -> None:
     """Emit a banner describing the current safety posture."""
     cfg = get_config()
+    if not cfg.is_configured:
+        # The server still starts so a host can list tools; each call fails until fixed.
+        logger.warning(
+            "Akahu tokens are missing, so every tool call will fail. %s", AKAHU_CREDENTIALS_HELP
+        )
     host = urlsplit(cfg.base_url).hostname
     if host != AKAHU_API_HOST:
         logger.warning(
@@ -179,18 +194,36 @@ def configure_logging(log_level: str) -> None:
         logging.getLogger(logger_name).setLevel(logging.WARNING)
 
 
+# Exit status for a configuration error, as for a command-line usage error.
+SETTINGS_ERROR_EXIT_CODE = 2
+
+
+@contextmanager
+def _exit_on_bad_settings(program: str) -> Iterator[None]:
+    """Turn a settings error into one stderr line per problem and exit status 2."""
+    try:
+        yield
+    except (ValidationError, EnvFileError) as exc:
+        for line in settings_error_lines(exc):
+            print(f"{program}: invalid setting: {line}", file=sys.stderr)
+        raise SystemExit(SETTINGS_ERROR_EXIT_CODE) from None
+
+
 def main() -> None:
     """Entry point used by the `nz-openbank-mcp` console script."""
-    configure_logging(get_config().log_level)
+    with _exit_on_bad_settings("nz-openbank-mcp"):
+        cfg = get_config()
+    configure_logging(cfg.log_level)
     log_startup_banner()
     build_server().run(show_banner=False)
 
 
 def http_main() -> None:
     """Entry point used by the `nz-openbank-mcp-http` console script."""
-    akahu_cfg = get_config()
-    http_cfg = McpHttpConfig()
-    oauth_cfg = McpOAuthConfig() if http_cfg.auth_mode == "oauth" else None
+    with _exit_on_bad_settings("nz-openbank-mcp-http"):
+        akahu_cfg = get_config()
+        http_cfg = McpHttpConfig()
+        oauth_cfg = McpOAuthConfig() if http_cfg.auth_mode == "oauth" else None
     configure_logging(akahu_cfg.log_level)
     log_startup_banner()
     guard = http_guard_options(http_cfg, oauth_cfg)
