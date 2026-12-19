@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -100,7 +101,7 @@ EXPECTED_ANNOTATIONS = {
     "txn_search_transactions": _READ,
     # Sends a ticket to a person at Akahu.
     "txn_report_transaction_issue": _OUTSIDE_WRITE,
-    # Triggers an identity check at the user's bank.
+    # Sends the name to Akahu's identity check, which Akahu may charge for.
     "id_verify_name": _OUTSIDE_WRITE,
     "id_get_me": _READ,
 }
@@ -120,6 +121,35 @@ async def test_all_tools_have_apps_sdk_titles_and_annotations(fake_env: None) ->
         wire = tool.annotations.model_dump(by_alias=True, exclude_none=True)
         wire.pop("title", None)
         assert wire == EXPECTED_ANNOTATIONS[tool.name], tool.name
+
+
+def _schema_text(node: object) -> list[str]:
+    """Every string under a "description" key of a JSON schema."""
+    if isinstance(node, dict):
+        found = [v for k, v in node.items() if k == "description" and isinstance(v, str)]
+        return found + [t for v in node.values() for t in _schema_text(v)]
+    if isinstance(node, list):
+        return [t for v in node for t in _schema_text(v)]
+    return []
+
+
+async def test_descriptions_name_only_exposed_tools(fake_env: None) -> None:
+    """A model calls the names it reads, so a bare `get_transactions` must say `txn_...`."""
+    from nz_openbank_mcp.server import build_server
+    from nz_openbank_mcp.tools import accounts, identity, transactions
+
+    tools = await build_server().list_tools()
+    exposed = {t.name for t in tools}
+    prefixes = tuple(f"{m.NAMESPACE}_" for m in (accounts, identity, transactions))
+    unprefixed = {name.removeprefix(p) for name in exposed for p in prefixes if name.startswith(p)}
+
+    wrong = set()
+    for tool in tools:
+        text = " ".join([tool.description or "", *_schema_text(tool.parameters)])
+        for word in re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", text):
+            if word not in exposed and (word.startswith(prefixes) or word in unprefixed):
+                wrong.add((tool.name, word))
+    assert not wrong
 
 
 async def test_http_server_exposes_all_14_tools_with_auth(fake_env: None) -> None:
