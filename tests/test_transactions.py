@@ -383,7 +383,7 @@ async def test_report_transaction_issue_refuses_too_many_fields_before_asking(
         await report_transaction_issue(
             ctx=ctx,
             transaction_id="txn_001",
-            issue_type="ENRICHMENT_SUGGESTION",
+            issue_type="DUPLICATE",
             fields=["merchant"] * (MAX_SHOWN_ITEMS + 1),
         )
     ctx.elicit.assert_not_awaited()

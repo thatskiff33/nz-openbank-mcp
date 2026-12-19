@@ -274,6 +274,7 @@ async def search_transactions(
 
 async def _complete_issue(ctx: Any, kw: dict[str, Any]) -> None:
     check_akahu_id(kw.get("transaction_id") or "", name="transaction_id")
+    check_list_length("fields", kw.get("fields"))
     issue_type = kw["issue_type"]
     if issue_type == "DUPLICATE" and not kw.get("other_transaction_id"):
         other = await elicit_value(ctx, "Provide the paired duplicate transaction id:", str)
@@ -291,7 +292,6 @@ async def _complete_issue(ctx: Any, kw: dict[str, Any]) -> None:
         if not fields:
             raise ElicitationDeclinedError("User provided no fields.")
         kw["fields"] = fields
-    check_list_length("fields", kw.get("fields"))
 
 
 def _describe_issue(kw: dict[str, Any]) -> str:
