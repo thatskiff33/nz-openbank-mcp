@@ -1,9 +1,10 @@
 """FastMCP private attributes the OAuth allowlist relies on (CQ-01).
 
 `AllowlistedGoogleOAuthProvider._refuse_unless_allowed` reads the pending
-authorization code and validates the upstream Google token through two
-private attributes of FastMCP's OAuth proxy. If a FastMCP release renames
-them, every sign-in fails; this test names the cause instead.
+authorization code and validates the upstream Google token, and its
+`get_client` renews stored client registrations, through private attributes
+of FastMCP's OAuth proxy. If a FastMCP release renames them, every sign-in
+fails; this test names the cause instead.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from nz_openbank_mcp.http_auth import AllowlistedGoogleOAuthProvider
 REQUIRED = {
     "_code_store": ("get", "delete"),
     "_token_validator": ("verify_token",),
+    "_client_store": ("put",),
+    "_upstream_client_id": (),
 }
 
 
@@ -50,7 +53,7 @@ def _missing(provider: object) -> list[str]:
 def test_oauth_proxy_still_has_the_private_attributes_we_use() -> None:
     assert _missing(_provider()) == [], (
         "FastMCP's OAuth proxy changed; update "
-        "AllowlistedGoogleOAuthProvider._refuse_unless_allowed in http_auth.py"
+        "AllowlistedGoogleOAuthProvider._refuse_unless_allowed and get_client in http_auth.py"
     )
 
 
@@ -58,4 +61,10 @@ def test_the_guard_fails_on_a_provider_without_them() -> None:
     class Stub:
         _code_store = object()
 
-    assert _missing(Stub()) == ["_code_store.get", "_code_store.delete", "_token_validator"]
+    assert _missing(Stub()) == [
+        "_code_store.get",
+        "_code_store.delete",
+        "_token_validator",
+        "_client_store",
+        "_upstream_client_id",
+    ]

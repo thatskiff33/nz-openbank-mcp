@@ -4,6 +4,20 @@ Notable changes per release. Full notes and downloads are on the
 [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- OAuth mode: client registrations made through the public `/register`
+  endpoint now expire after 30 days without use and are deleted by the hourly
+  cleanup, so repeated registrations can no longer fill the state directory.
+  Each sign-in or token refresh restarts the 30 days. A connector left unused
+  for longer may need to be removed and added again.
+- OAuth mode: Client ID Metadata Documents (CIMD) are turned off, so the
+  server no longer fetches client metadata URLs supplied by unauthenticated
+  callers. Connectors register through `/register` as before.
+- The Caddy example now rate limits the OAuth endpoints by default, with a
+  tighter limit on `/register`. It needs a Caddy built with the
+  caddy-ratelimit module; stock Caddy rejects the file.
+
 ## 0.1.8 - 2026-11-07
 
 - New install route: the npm package `nz-openbank-mcp`

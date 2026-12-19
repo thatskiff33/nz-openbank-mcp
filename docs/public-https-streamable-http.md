@@ -86,7 +86,8 @@ OAuth mode refuses to start without these:
   registrations and the upstream Google tokens behind issued sessions.
   `nz-openbank-http.service` sets it to `/var/lib/nz-openbank-http` and creates
   that directory via `StateDirectory=`; the server keeps its `oauth-proxy/`
-  subdirectory at mode 0700 and deletes expired entries hourly.
+  subdirectory at mode 0700 and deletes expired entries hourly. A client
+  registration expires after 30 days without a sign-in or token refresh.
 
 Allowlist semantics:
 
@@ -257,9 +258,15 @@ path-aware authorization-server discovery. If you change
 `NZ_OPENBANK_MCP_PUBLIC_BASE_URL` or `NZ_OPENBANK_MCP_HTTP_PATH`, change the
 paths in the Caddy file to match.
 
-The example configures no rate limit. It includes a commented `rate_limit`
-block for the OAuth endpoints, which works only in a Caddy built with the
-[caddy-ratelimit](https://github.com/mholt/caddy-ratelimit) plugin.
+The example rate limits the OAuth endpoints per client IP: 30 requests a
+minute across `/authorize`, `/token`, `/register`, `/auth/callback` and
+`/consent`, and 10 registrations an hour on `/register`. Excess requests get
+HTTP 429. The `rate_limit` directive needs a Caddy built with the
+[caddy-ratelimit](https://github.com/mholt/caddy-ratelimit) module, for
+example with `xcaddy build --with github.com/mholt/caddy-ratelimit`; stock
+Caddy fails validation with `unrecognized directive: rate_limit`. If another
+proxy or CDN sits in front of Caddy, set `trusted_proxies` and key the zones on
+`{client_ip}`, or every request shares the proxy's address.
 
 Verify and reload Caddy:
 

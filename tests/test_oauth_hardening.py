@@ -13,6 +13,7 @@ from key_value.aio.stores.memory import MemoryStore
 from pydantic import ValidationError
 from starlette.testclient import TestClient
 
+from nz_openbank_mcp import http_auth
 from nz_openbank_mcp.config import DEFAULT_ALLOWED_REDIRECT_URIS, McpHttpConfig, McpOAuthConfig
 from nz_openbank_mcp.http_auth import AllowlistedGoogleOAuthProvider, durable_client_storage
 from tests.conftest import STATE_DIR
@@ -489,3 +490,129 @@ async def test_allowed_account_proceeds_to_the_exchange(monkeypatch: pytest.Monk
 
     assert token.access_token == "issued"
     codes.delete.assert_not_awaited()
+
+
+_CONNECTOR_REGISTRATION = {
+    "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+    "token_endpoint_auth_method": "none",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"],
+}
+
+
+def _durable_app(tmp_path: Path) -> tuple[Any, Any]:
+    from nz_openbank_mcp.server import build_http_server
+
+    cfg = McpHttpConfig(auth_mode="oauth")
+    mcp = build_http_server(cfg, _oauth_config(state_dir=str(tmp_path)))
+    return mcp, mcp.http_app(path=cfg.path, transport="streamable-http")
+
+
+def _registration_files(tmp_path: Path) -> list[Path]:
+    return [
+        p
+        for p in (tmp_path / "oauth-proxy").rglob("*.json")
+        if http_auth.CLIENT_REGISTRATION_COLLECTION in str(p) and "-info" not in p.name
+    ]
+
+
+async def test_registration_is_stored_with_the_ttl(fake_env: None, tmp_path: Path) -> None:
+    mcp, app = _durable_app(tmp_path)
+    with TestClient(app) as client:
+        client_id = client.post("/register", json=_CONNECTOR_REGISTRATION).json()["client_id"]
+
+    storage = mcp.auth._client_storage  # type: ignore[union-attr]
+    value, ttl = await storage.ttl(
+        key=client_id, collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    )
+    assert value is not None
+    assert ttl == pytest.approx(http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60)
+
+
+async def test_registration_older_than_the_ttl_is_treated_as_missing(
+    fake_env: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 0.05)
+    mcp, app = _durable_app(tmp_path)
+    with TestClient(app) as client:
+        client_id = client.post("/register", json=_CONNECTOR_REGISTRATION).json()["client_id"]
+        await asyncio.sleep(0.1)
+
+        refresh = client.post(
+            "/token",
+            data={"grant_type": "refresh_token", "refresh_token": "r", "client_id": client_id},
+        )
+        assert refresh.status_code == 401
+        assert refresh.json()["error"] == "invalid_client"
+
+        authorize = client.get(
+            "/authorize",
+            params={
+                "client_id": client_id,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "response_type": "code",
+                "code_challenge": "x" * 43,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert authorize.status_code == 400
+        assert "registration_endpoint" in authorize.json()
+
+    assert await mcp.auth.get_client(client_id) is None  # type: ignore[union-attr]
+    await mcp.auth._client_storage.cull()  # type: ignore[union-attr]
+    assert _registration_files(tmp_path) == []
+
+
+async def test_using_a_registration_restarts_its_ttl(
+    fake_env: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 60)
+    mcp, app = _durable_app(tmp_path)
+    with TestClient(app) as client:
+        client_id = client.post("/register", json=_CONNECTOR_REGISTRATION).json()["client_id"]
+
+    monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 3600)
+    assert await mcp.auth.get_client(client_id) is not None  # type: ignore[union-attr]
+
+    _, ttl = await mcp.auth._client_storage.ttl(  # type: ignore[union-attr]
+        key=client_id, collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    )
+    assert ttl == pytest.approx(3600, abs=60)
+
+
+async def test_upstream_client_id_is_not_persisted(tmp_path: Path) -> None:
+    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    provider = _provider(client_storage=storage)
+
+    assert await provider.get_client("google-client") is not None
+    assert _registration_files(tmp_path) == []
+
+
+async def test_bulk_registration_writes_get_the_ttl(tmp_path: Path) -> None:
+    store = durable_client_storage(tmp_path, SIGNING_KEY)
+    await store.put_many(
+        keys=["c"], values=[{"v": 1}], collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    )
+    await store.put_many(keys=["t"], values=[{"v": 2}], collection="mcp-upstream-tokens")
+
+    _, client_ttl = await store.ttl(key="c", collection=http_auth.CLIENT_REGISTRATION_COLLECTION)
+    _, other_ttl = await store.ttl(key="t", collection="mcp-upstream-tokens")
+    assert client_ttl == pytest.approx(http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60)
+    assert other_ttl is None
+
+
+def test_client_id_metadata_documents_are_off(fake_env: None) -> None:
+    from nz_openbank_mcp.server import build_http_server
+
+    cfg = McpHttpConfig(auth_mode="oauth")
+    app = build_http_server(cfg, _oauth_config(), oauth_client_storage=MemoryStore()).http_app(
+        path=cfg.path, transport="streamable-http"
+    )
+
+    with TestClient(app) as client:
+        metadata = client.get("/.well-known/oauth-authorization-server").json()
+
+    assert metadata.get("client_id_metadata_document_supported") is not True
+    assert metadata["registration_endpoint"].endswith("/register")
