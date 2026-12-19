@@ -25,6 +25,7 @@ from nz_openbank_mcp.models import Account, PendingTransaction, Transaction
 from nz_openbank_mcp.safety import (
     MAX_SHOWN_CHARS,
     ElicitationDeclinedError,
+    check_list_length,
     describe_request,
     elicit_value,
     require_write_consent,
@@ -290,6 +291,7 @@ async def _complete_issue(ctx: Any, kw: dict[str, Any]) -> None:
         if not fields:
             raise ElicitationDeclinedError("User provided no fields.")
         kw["fields"] = fields
+    check_list_length("fields", kw.get("fields"))
 
 
 def _describe_issue(kw: dict[str, Any]) -> str:

@@ -9,8 +9,8 @@ Three layers protect write operations:
 The confirmation text is built from the final arguments, after any missing
 values have been collected, and lists every value sent to Akahu. Values are
 quoted with control and invisible characters escaped, so model-supplied text
-cannot change how the prompt reads; a value too long to show in full is
-refused rather than cut short.
+cannot change how the prompt reads; a value too long to show in full, or a
+list with too many items, is refused rather than cut short.
 
 Confirmation uses ctx.elicit() on handshake-era connections. On 2026-07-28
 connections, which have no server-initiated requests, the tool instead returns
@@ -19,7 +19,9 @@ accept answer and the single-use nonce issued for that ask. The SDK seals
 request_state and binds it to the tool name and arguments, so a nonce cannot
 be forged or replayed against a different call. The nonce is also tied to the
 exact prompt text, so a retry that would send anything other than what the
-user approved is asked again.
+user approved is asked again. Pending nonces are held per caller (the access
+token's OAuth client and user on HTTP, one shared caller on stdio), so one
+caller asking repeatedly evicts only its own unanswered confirmations.
 
 `bypass_eligible_tools()` returns the exposed names (`<namespace>_<function>`)
 of tools registered with automatable=True.
@@ -34,9 +36,10 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Iterable
 from functools import wraps
-from typing import Any, ParamSpec, TypeVar, cast
+from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
 
 from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.elicitation import (
     AcceptedElicitation,
     CancelledElicitation,
@@ -65,11 +68,22 @@ _CONSENT_KEY = "consent"
 _STATE_PREFIX = "consent:"
 # Matches the SDK's default request_state lifetime.
 _PENDING_TTL_SECONDS = 600.0
-# Bounds memory if a client asks repeatedly without ever answering.
+# Bounds one caller's unanswered asks, so it cannot push out another's.
+_PENDING_PER_CALLER = 16
+# Backstop on memory across all callers.
 _PENDING_MAX = 256
-_PENDING: dict[str, tuple[float, str]] = {}
+
+
+class _Pending(NamedTuple):
+    expiry: float
+    caller: str
+    digest: str
+
+
+_PENDING: dict[str, _Pending] = {}
 
 MAX_SHOWN_CHARS = 1000
+MAX_SHOWN_ITEMS = 20
 _ESCAPES = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _HIDDEN_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
 _BMP_MAX = 0xFFFF
@@ -132,17 +146,31 @@ def shown(value: str) -> str:
     return '"' + "".join(out) + '"'
 
 
+def check_list_length(name: str, value: list[Any] | None) -> None:
+    """Refuse a list too long to read in full in a consent prompt."""
+    if value is not None and len(value) > MAX_SHOWN_ITEMS:
+        raise ToolError(
+            f"{name} has {len(value)} items; the limit is {MAX_SHOWN_ITEMS} "
+            "so every item can be shown for confirmation. Send fewer and retry."
+        )
+
+
 def describe_request(summary: str, values: Iterable[tuple[str, str | list[str] | None]]) -> str:
     """Consent text: the summary, then one line per value that will be sent.
 
     None, empty strings and empty lists are omitted, matching the client,
-    which leaves them out of the request body.
+    which leaves them out of the request body. A list over MAX_SHOWN_ITEMS is
+    refused; tools should call check_list_length in `prepare` to fail earlier.
     """
     lines = [summary]
     for label, value in values:
         if not value:
             continue
-        rendered = ", ".join(shown(v) for v in value) if isinstance(value, list) else shown(value)
+        if isinstance(value, list):
+            check_list_length(label, value)
+            rendered = ", ".join(shown(v) for v in value)
+        else:
+            rendered = shown(value)
         lines.append(f"- {label}: {rendered}")
     return "\n".join(lines)
 
@@ -157,25 +185,47 @@ def _digest(message: str) -> str:
     return hashlib.sha256(message.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _caller() -> str:
+    """Stable identity of the caller across the rounds of one confirmation.
+
+    The MCP session id cannot serve: on 2026-07-28 every request gets a new
+    one. Over HTTP the access token names the OAuth client and, in OAuth mode,
+    the signed-in user (a client id alone can be shared by every user of one
+    hosted client). Stdio has no token and a single local caller.
+    """
+    token = get_access_token()
+    if token is None:
+        return ""
+    user = token.subject or token.claims.get("sub") or token.claims.get("email") or ""
+    return f"{token.client_id}\0{user}"
+
+
 def _issue_nonce(message: str) -> str:
     now = time.monotonic()
-    for stale in [n for n, (exp, _) in _PENDING.items() if exp <= now]:
+    caller = _caller()
+    for stale in [n for n, p in _PENDING.items() if p.expiry <= now]:
         del _PENDING[stale]
+    own = [n for n, p in _PENDING.items() if p.caller == caller]
+    for oldest in own[: max(0, len(own) - _PENDING_PER_CALLER + 1)]:
+        del _PENDING[oldest]
     while len(_PENDING) >= _PENDING_MAX:
         del _PENDING[next(iter(_PENDING))]
     nonce = secrets.token_urlsafe(16)
-    _PENDING[nonce] = (now + _PENDING_TTL_SECONDS, _digest(message))
+    _PENDING[nonce] = _Pending(now + _PENDING_TTL_SECONDS, caller, _digest(message))
     return nonce
 
 
 def _consume_nonce(state: str | None, message: str) -> bool:
     if state is None or not state.startswith(_STATE_PREFIX):
         return False
-    entry = _PENDING.pop(state.removeprefix(_STATE_PREFIX), None)
-    if entry is None:
+    nonce = state.removeprefix(_STATE_PREFIX)
+    entry = _PENDING.get(nonce)
+    if entry is None or entry.caller != _caller():
         return False
-    expiry, digest = entry
-    return expiry > time.monotonic() and secrets.compare_digest(digest, _digest(message))
+    del _PENDING[nonce]
+    return entry.expiry > time.monotonic() and secrets.compare_digest(
+        entry.digest, _digest(message)
+    )
 
 
 def _consent_request(message: str) -> InputRequiredResult:

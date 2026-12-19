@@ -370,6 +370,26 @@ async def test_report_transaction_issue_enrichment_elicits_fields(
     assert kwargs["fields"] == ["merchant", "category"]
 
 
+async def test_report_transaction_issue_refuses_too_many_fields_before_asking(
+    writable_env: None, ctx_factory: Callable[..., MagicMock], patched_client: MagicMock
+) -> None:
+    from fastmcp.exceptions import ToolError
+
+    from nz_openbank_mcp.safety import MAX_SHOWN_ITEMS
+    from nz_openbank_mcp.tools.transactions import report_transaction_issue
+
+    ctx = ctx_factory(elicit_action="accept")
+    with pytest.raises(ToolError, match=f"fields has {MAX_SHOWN_ITEMS + 1} items"):
+        await report_transaction_issue(
+            ctx=ctx,
+            transaction_id="txn_001",
+            issue_type="ENRICHMENT_SUGGESTION",
+            fields=["merchant"] * (MAX_SHOWN_ITEMS + 1),
+        )
+    ctx.elicit.assert_not_awaited()
+    patched_client.report_transaction_issue.assert_not_awaited()
+
+
 async def test_report_transaction_issue_field_fill_decline(
     writable_env: None, ctx_factory: Callable[..., MagicMock], patched_client: MagicMock
 ) -> None:
