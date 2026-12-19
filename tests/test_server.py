@@ -655,6 +655,19 @@ def test_main_reports_a_bad_env_file_in_one_line(
     assert lines == ["nz-openbank-mcp: invalid setting: AKAHU_ENV_FILE must be an absolute path"]
 
 
+def test_main_keeps_a_quoted_value_on_one_line(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AKAHU_ENV_FILE", "/no/such\n\x1b[2Jfile.env")
+
+    lines = _exit_with_settings_error("main", capsys)
+
+    assert lines == [
+        "nz-openbank-mcp: invalid setting: AKAHU_ENV_FILE does not name a file: "
+        "/no/such ?[2Jfile.env"
+    ]
+
+
 def test_http_main_reports_a_weak_bearer_token_without_its_value(
     fake_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

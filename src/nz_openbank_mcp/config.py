@@ -221,13 +221,19 @@ class AkahuConfig(_Settings):
         }
 
 
+def _one_line(message: str) -> str:
+    # Messages can quote a path or list entry from the environment; a newline or
+    # terminal escape in it must not split the line or reach the terminal raw.
+    return "".join(ch if ch.isprintable() else "?" for ch in " ".join(message.split()))
+
+
 def settings_error_lines(exc: ValidationError | EnvFileError) -> list[str]:
     """One line per problem, naming the variable to fix and never its value."""
     if isinstance(exc, EnvFileError):
-        return [str(exc)]
+        return [_one_line(str(exc))]
     lines = []
     for error in exc.errors(include_url=False, include_context=False, include_input=False):
-        message = " ".join(error["msg"].removeprefix("Value error, ").split())
+        message = _one_line(error["msg"].removeprefix("Value error, "))
         if error["loc"]:
             # Fields with an alias report the alias; AkahuConfig fields report the
             # bare field name, which takes the AKAHU_ prefix.
