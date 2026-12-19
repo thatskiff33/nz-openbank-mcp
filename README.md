@@ -144,8 +144,26 @@ collect plugin settings yet.
 ### Codex, Grok Build
 
 Neither host can prompt for a plugin secret, so the tokens come from the
-environment you start the host in. Read them from your OS secret store rather
-than writing them into a dotfile:
+environment you start the host in. Keep them in your OS secret store rather
+than writing them into a dotfile. Store each token once; each command prompts
+for the value, so it stays out of your shell history:
+
+```bash
+# macOS (login keychain)
+security add-generic-password -s akahu-user-token -a "$USER" -w
+security add-generic-password -s akahu-app-token -a "$USER" -w
+# Linux (libsecret)
+secret-tool store --label="Akahu user token" service akahu-user-token
+secret-tool store --label="Akahu app token" service akahu-app-token
+```
+
+Windows has no built-in command that prints a stored secret back, so there is
+no equivalent of these lines there; set the two variables in the environment
+the host starts in by whatever means you trust.
+
+Then read them into the environment. Put these lines in your shell profile
+(`~/.zshrc`, `~/.bashrc`) or in a small wrapper script that exports them and
+then runs `codex` or `grok`, so they are set every time the host starts:
 
 ```bash
 # macOS
@@ -276,11 +294,17 @@ when `AKAHU_ENV_FILE` names one (process values win). It never picks up a
 | `AKAHU_READ_ONLY` | `true` | Refuse every write tool |
 | `AKAHU_AUTOMATION_BYPASS` | `false` | Skip the confirmation prompt for the two refresh tools |
 | `AKAHU_MASK_ACCOUNTS` | `false` | Show only the bank code, last four digits and suffix of account numbers |
-| `AKAHU_REQUEST_TIMEOUT` | `10` | Seconds per Akahu request (1 to 120) |
-| `AKAHU_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
+| `AKAHU_REQUEST_TIMEOUT` | `10` | Seconds per Akahu request (1 to 120); not settable through the Codex, Grok Build or Cursor plugins |
+| `AKAHU_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; not settable through the Codex, Grok Build or Cursor plugins |
 | `AKAHU_ENV_FILE` | (unset) | Absolute path to an env file to load; on Linux and macOS it must be yours (or root's) and not writable by group or others |
 | `AKAHU_BASE_URL` | `https://api.akahu.io/v1` | Must stay on `api.akahu.io` unless the next setting is on |
 | `AKAHU_ALLOW_CUSTOM_BASE_URL` | `false` | Allow another API host; honoured only from the process environment, never from an env file |
+
+The Codex, Grok Build and Cursor plugins pass the server only the five
+settings their launch specs name: the two tokens, `AKAHU_READ_ONLY`,
+`AKAHU_AUTOMATION_BYPASS` and `AKAHU_MASK_ACCOUNTS`. To change the timeout or
+log level there, run the server from your own MCP entry (for example
+`uvx nz-openbank-mcp` with its own `env`) instead of the plugin.
 
 The server logs a warning at startup when a custom API host is in use. Set
 `AKAHU_ENV_FILE` and `AKAHU_ALLOW_CUSTOM_BASE_URL` only in your own shell or

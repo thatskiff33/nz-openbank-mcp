@@ -181,6 +181,12 @@ Official Google references:
 - https://support.google.com/cloud/answer/13461325
 - https://support.google.com/cloud/answer/15549945
 
+Before installing the service, create the service user, install a release
+checkout into `/opt/nz-openbank-mcp` (the unit runs
+`/opt/nz-openbank-mcp/.venv/bin/nz-openbank-mcp-http`) and install the env
+file, as described in
+[`deploy/linux-systemd/README.md`](../deploy/linux-systemd/README.md#install-commands).
+
 ## Systemd Service
 
 Run these privileged commands as the operator from a checked-out copy of this

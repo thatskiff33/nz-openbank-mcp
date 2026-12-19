@@ -68,13 +68,15 @@ sudo install -o root -g root -m 0755 /tmp/tunnel-client /usr/local/bin/tunnel-cl
 /usr/local/bin/tunnel-client help quickstart
 ```
 
-Install the source checkout:
+Install the source checkout at a release tag. Set `VERSION` to the latest
+release from https://github.com/thatskiff33/nz-openbank-mcp/releases:
 
 ```bash
 REPO_URL=https://github.com/thatskiff33/nz-openbank-mcp
+VERSION=X.Y.Z
 sudo install -d -o nz-openbank-mcp -g nz-openbank-mcp -m 0755 /opt/nz-openbank-mcp
 sudo -u nz-openbank-mcp git clone "$REPO_URL" /opt/nz-openbank-mcp
-sudo -u nz-openbank-mcp git -C /opt/nz-openbank-mcp checkout main
+sudo -u nz-openbank-mcp git -C /opt/nz-openbank-mcp checkout "v$VERSION"
 sudo -u nz-openbank-mcp uv --directory /opt/nz-openbank-mcp sync --frozen
 ```
 
