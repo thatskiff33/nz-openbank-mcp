@@ -225,7 +225,9 @@ the old key and a copy of that directory (including backups) can decrypt them.
 2. Stop `nz-openbank-http.service`.
 3. Replace only `NZ_OPENBANK_MCP_JWT_SIGNING_KEY` with `sudoedit
    /etc/nz-openbank-mcp/nz-openbank-http.env`.
-4. Remove the old encrypted state. This is required when the key was exposed:
+4. Remove the old encrypted state, as in
+   [Sign Out Every Connector](#sign-out-every-connector). This is required
+   when the key was exposed:
 
    ```bash
    sudo rm -rf /var/lib/nz-openbank-http/oauth-proxy
@@ -247,6 +249,174 @@ secret does not sign connectors out.
    /etc/nz-openbank-mcp/nz-openbank-http.env`.
 3. Restart `nz-openbank-http.service` and confirm a connector still works.
 4. Disable and delete the old secret in Google Cloud Console.
+
+## Rotate HTTP Bearer Token
+
+Use this when `NZ_OPENBANK_MCP_BEARER_TOKEN` is exposed, a bearer-mode client
+is retired, or on a schedule. The token never expires, so rotation is the only
+way to end access for anyone who holds it. The server reads it once at startup
+and accepts exactly one value, so there is no overlap: each client fails from
+the restart until it is updated.
+
+1. Generate a new token:
+
+   ```bash
+   openssl rand -base64 48
+   ```
+
+2. Keep the old token in a shell variable for the check in step 7, without
+   printing it:
+
+   ```bash
+   OLD_TOKEN=$(sudo sed -n 's/^NZ_OPENBANK_MCP_BEARER_TOKEN=//p' /etc/nz-openbank-mcp/nz-openbank-http.env)
+   ```
+
+3. Replace only `NZ_OPENBANK_MCP_BEARER_TOKEN` with `sudoedit
+   /etc/nz-openbank-mcp/nz-openbank-http.env`. Remove any
+   `OPENBANK_MCP_BEARER_TOKEN` line: the server reads that older name when the
+   `NZ_OPENBANK_MCP_` one is absent.
+4. Restart the service:
+
+   ```bash
+   sudo systemctl restart nz-openbank-http.service
+   sudo systemctl status nz-openbank-http.service --no-pager
+   ```
+
+5. Update the `Authorization: Bearer` value in each client's configuration.
+6. Confirm each client connects and lists its tools.
+7. Confirm the old token is refused:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8091/mcp \
+     -H "Authorization: Bearer $OLD_TOKEN" \
+     -H 'Content-Type: application/json' \
+     -H 'Accept: application/json, text/event-stream' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rotation-check","version":"1"}}}'
+   unset OLD_TOKEN
+   ```
+
+   Expected result: `401`. The same request with the new token returns `200`.
+
+## Sign Out Every Connector
+
+Use this to end every OAuth connector session when the signing key has not
+leaked: a lost or compromised device, a removed user, or a suspected session
+theft. It deletes the encrypted client registrations, issued token mappings
+and stored Google tokens. Every connector's access and refresh tokens stop
+working at once, because the server checks each request against that state.
+Connectors then re-register and their users sign in again.
+
+1. Stop the service:
+
+   ```bash
+   sudo systemctl stop nz-openbank-http.service
+   ```
+
+2. Delete the OAuth state. The path is `oauth-proxy/` under
+   `NZ_OPENBANK_MCP_STATE_DIR`, which the systemd unit sets to
+   `/var/lib/nz-openbank-http`:
+
+   ```bash
+   sudo rm -rf /var/lib/nz-openbank-http/oauth-proxy
+   ```
+
+3. Start the service. It recreates the directory at mode 0700:
+
+   ```bash
+   sudo systemctl start nz-openbank-http.service
+   ```
+
+4. Reconnect each connector you still want.
+
+There is no per-user or per-connector sign-out; this removes every session.
+If the signing key may have leaked, use
+[Rotate OAuth JWT Signing Key](#rotate-oauth-jwt-signing-key) instead.
+
+## Remove An Allowlisted User
+
+The allowlist is read once, when the process starts, so editing it has no
+effect until a restart. After the restart, every request checks the Google
+account behind the connector's token against the new allowlist, and the
+removed user's requests get `401`.
+
+1. Remove the address from `NZ_OPENBANK_MCP_ALLOWED_USERS` with `sudoedit
+   /etc/nz-openbank-mcp/nz-openbank-http.env`. If the user is admitted through
+   `NZ_OPENBANK_MCP_ALLOWED_DOMAINS`, either remove the whole domain or remove
+   their account from that Google Workspace.
+2. Restart the service:
+
+   ```bash
+   sudo systemctl restart nz-openbank-http.service
+   ```
+
+The removed user's Google tokens stay encrypted in `oauth-proxy/` until they
+expire, although the server no longer accepts them. To delete them now, follow
+[Sign Out Every Connector](#sign-out-every-connector) instead of a plain
+restart; the remaining users sign in again.
+
+## If A Connector Account Or Device Is Compromised
+
+Use this when a Claude or ChatGPT account connected to this server, or a
+device signed in to one, may be in someone else's hands. The connector holds
+tokens issued by this server; it never receives the Akahu tokens.
+
+1. Revoke the app's access in the Google account the connector signed in
+   with, at https://myaccount.google.com/permissions. This revokes the Google
+   refresh token the server stores for that sign-in.
+2. Sign out every connector, as in
+   [Sign Out Every Connector](#sign-out-every-connector). Do this even after
+   step 1. The server checks the Google access token with Google on every
+   request, without caching, but Google states that revocation can take some
+   time to take full effect and does not say that access tokens already
+   issued stop working at once. Until Google rejects it, that token lasts for
+   the `expires_in` in Google's token response, about an hour in Google's
+   examples. Deleting the server-side state ends access immediately.
+3. Rotate the Akahu user token as a precaution, as in
+   [Rotate Akahu User Access Token](#rotate-akahu-user-access-token).
+   `nz-openbank.env` is shared, so restart both services afterwards:
+
+   ```bash
+   sudo systemctl restart nz-openbank-tunnel.service nz-openbank-http.service
+   ```
+
+4. Review recent Akahu activity. The server logs each Akahu call's method,
+   path and status at the default `INFO` level. Writes are `POST` lines for
+   `/refresh`, `/support/...` and `/verify/name`; `POST /transactions/ids` is
+   a read:
+
+   ```bash
+   sudo journalctl -u nz-openbank-http.service -u nz-openbank-tunnel.service \
+     --since '-7 days' --no-pager | grep -E ' (GET|POST) /' || true
+   ```
+
+   Look for calls outside the times you used the connector. Also confirm
+   `AKAHU_READ_ONLY=true` and `AKAHU_AUTOMATION_BYPASS=false` are still set,
+   as in [Permissions](#permissions), and check the accounts for
+   transactions you do not recognise.
+5. Secure the connector account itself (password, sessions, second factor)
+   before reconnecting it.
+
+## Back Up The State Directory
+
+Exclude `oauth-proxy/` from every backup of the state directory. It holds
+connector sessions and Google tokens, encrypted with a key derived from
+`NZ_OPENBANK_MCP_JWT_SIGNING_KEY`, so a backup of it plus the key decrypts
+all of them, and a backup outlives a sign-out or key rotation done on the
+host. Losing it only means connectors re-register and users sign in again.
+
+With `DynamicUser=yes`, systemd keeps the directory at
+`/var/lib/private/nz-openbank-http` and links `/var/lib/nz-openbank-http` to
+it. Exclude both paths:
+
+```text
+/var/lib/nz-openbank-http/oauth-proxy
+/var/lib/private/nz-openbank-http/oauth-proxy
+```
+
+If `oauth-proxy/` is already in a backup, delete those copies. If the signing
+key could also be in a backup (for example, a backup of
+`/etc/nz-openbank-mcp`), follow
+[Rotate OAuth JWT Signing Key](#rotate-oauth-jwt-signing-key) as well.
 
 ## Rotate OpenAI Runtime API Key
 
