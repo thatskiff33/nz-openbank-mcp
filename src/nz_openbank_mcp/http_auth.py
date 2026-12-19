@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import hmac
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, SupportsFloat, cast, override
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet
 from fastmcp.server.auth import AccessToken as FastMCPAccessToken
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.auth.jwt_issuer import derive_jwt_key
+from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient
 from fastmcp.server.auth.providers.google import GoogleProvider
 from key_value.aio.protocols import AsyncKeyValue
 from key_value.aio.stores.filetree import (
@@ -27,6 +28,11 @@ from pydantic import SecretStr
 from starlette.routing import Route
 
 GOOGLE_OAUTH_SCOPES = ["openid", "email", "profile"]
+
+# FastMCP's OAuth proxy keeps dynamic client registrations in this collection
+# with no expiry of its own.
+CLIENT_REGISTRATION_COLLECTION = "mcp-oauth-proxy-clients"
+CLIENT_REGISTRATION_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
 class StaticBearerAuthProvider(AuthProvider):
@@ -56,14 +62,50 @@ class DurableOAuthStorage(FernetEncryptionWrapper):
 
     The file store drops an expired entry only when that key is read again, so
     write-once entries (codes, transactions, rotated tokens) need a sweep.
+
+    `/register` is unauthenticated and FastMCP stores each registration with no
+    expiry, so registrations get `CLIENT_REGISTRATION_TTL_SECONDS` here and
+    abandoned ones are culled. The provider renews a registration on each use.
     """
 
     def __init__(self, files: FileTreeStore, fernet: Fernet) -> None:
         super().__init__(key_value=files, fernet=fernet, raise_on_decryption_error=False)
         self._files = files
 
+    @override
+    async def put(
+        self,
+        key: str,
+        value: Mapping[str, Any],
+        *,
+        collection: str | None = None,
+        ttl: SupportsFloat | None = None,
+    ) -> None:
+        await super().put(
+            key=key, value=value, collection=collection, ttl=_registration_ttl(collection, ttl)
+        )
+
+    @override
+    async def put_many(
+        self,
+        keys: Sequence[str],
+        values: Sequence[Mapping[str, Any]],
+        *,
+        collection: str | None = None,
+        ttl: SupportsFloat | None = None,
+    ) -> None:
+        await super().put_many(
+            keys=keys, values=values, collection=collection, ttl=_registration_ttl(collection, ttl)
+        )
+
     async def cull(self) -> None:
         await self._files.cull()
+
+
+def _registration_ttl(collection: str | None, ttl: SupportsFloat | None) -> SupportsFloat | None:
+    if ttl is None and collection == CLIENT_REGISTRATION_COLLECTION:
+        return CLIENT_REGISTRATION_TTL_SECONDS
+    return ttl
 
 
 def durable_client_storage(state_dir: Path, signing_key: str) -> DurableOAuthStorage:
@@ -98,6 +140,10 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
     Google's hosted-domain (hd) claim, so a consumer account registered on an
     address at an allowed domain is refused. The consent screen stays on: the
     redirect allowlist admits any Claude or ChatGPT account, not just the owner's.
+
+    Client ID Metadata Documents (CIMD) are off: they would let an
+    unauthenticated caller make the server fetch a URL of their choosing, and
+    clients use dynamic registration when the metadata does not advertise CIMD.
     """
 
     def __init__(  # noqa: PLR0913 - keyword-only settings passed straight through
@@ -126,7 +172,20 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
             client_storage=client_storage,
             jwt_signing_key=jwt_signing_key,
             require_authorization_consent=True,
+            enable_cimd=False,
         )
+
+    async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        """Return a registered client and restart its storage expiry.
+
+        Sign-in and every token refresh look the client up, so only a
+        registration unused for the whole TTL expires. Connectors refresh with
+        their registered client ID and do not all re-register on `invalid_client`.
+        """
+        client = await super().get_client(client_id)
+        if isinstance(client, ProxyDCRClient) and client_id != self._upstream_client_id:
+            await self._client_store.put(key=client_id, value=client)
+        return client
 
     async def load_access_token(self, token: str) -> FastMCPAccessToken | None:
         """Return FastMCP-issued access only for an allowlisted Google email."""
