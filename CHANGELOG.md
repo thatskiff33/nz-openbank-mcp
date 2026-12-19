@@ -4,6 +4,16 @@ Notable changes per release. Full notes and downloads are on the
 [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- HTTP OAuth mode: connector sessions (Claude, ChatGPT and other connectors
+  signed in with Google) now last 30 days from sign-in instead of one year,
+  then the user signs in with Google again. Refreshing does not extend the
+  limit. Sessions started before the upgrade keep their one-year expiry,
+  because it is stored with the session. To apply the 30-day limit to them,
+  rotate the JWT signing key as described in `docs/secrets-operations.md`;
+  every connector then needs to sign in again.
+
 ## 0.1.8 - 2026-11-07
 
 - New install route: the npm package `nz-openbank-mcp`
