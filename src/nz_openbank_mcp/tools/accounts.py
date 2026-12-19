@@ -135,7 +135,7 @@ async def get_account_balance(account_id: str) -> dict[str, Any]:
     annotations=REFRESH_ANNOTATIONS,
 )
 @require_write_consent(
-    "Refresh data for all your connected accounts. Akahu skips an account refreshed "
+    "Refresh data for all your connected accounts. Akahu may skip an account refreshed "
     "within its rest period (1 hour for a Personal App).",
     namespace=NAMESPACE,
     automatable=True,
@@ -164,7 +164,7 @@ async def _check_account_id(_ctx: Any, kw: dict[str, Any]) -> None:
 )
 @require_write_consent(
     lambda kw: describe_request(
-        "Refresh data for one account. Akahu skips it if it was refreshed "
+        "Refresh data for one account. Akahu may skip it if it was refreshed "
         "within its rest period (1 hour for a Personal App).",
         [("account", kw.get("account_id"))],
     ),

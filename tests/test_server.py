@@ -138,17 +138,19 @@ async def test_descriptions_name_only_exposed_tools(fake_env: None) -> None:
     from nz_openbank_mcp.server import build_server
     from nz_openbank_mcp.tools import accounts, identity, transactions
 
-    tools = await build_server().list_tools()
+    mcp = build_server()
+    tools = await mcp.list_tools()
     exposed = {t.name for t in tools}
     prefixes = tuple(f"{m.NAMESPACE}_" for m in (accounts, identity, transactions))
     unprefixed = {name.removeprefix(p) for name in exposed for p in prefixes if name.startswith(p)}
 
+    texts = [("instructions", mcp.instructions or "")]
+    texts += [(t.name, " ".join([t.description or "", *_schema_text(t.parameters)])) for t in tools]
     wrong = set()
-    for tool in tools:
-        text = " ".join([tool.description or "", *_schema_text(tool.parameters)])
+    for source, text in texts:
         for word in re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", text):
             if word not in exposed and (word.startswith(prefixes) or word in unprefixed):
-                wrong.add((tool.name, word))
+                wrong.add((source, word))
     assert not wrong
 
 

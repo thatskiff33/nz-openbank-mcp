@@ -39,7 +39,7 @@ async def test_refresh_all_prompt(
     ctx = ctx_factory()
     await refresh_all_accounts(ctx=ctx)
     assert _prompt(ctx) == (
-        "Confirm: Refresh data for all your connected accounts. Akahu skips an account "
+        "Confirm: Refresh data for all your connected accounts. Akahu may skip an account "
         "refreshed within its rest period (1 hour for a Personal App)."
     )
 
