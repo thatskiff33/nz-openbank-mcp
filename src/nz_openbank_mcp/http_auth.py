@@ -27,6 +27,9 @@ from pydantic import SecretStr
 from starlette.routing import Route
 
 GOOGLE_OAUTH_SCOPES = ["openid", "email", "profile"]
+# Google sends no `refresh_expires_in`, so FastMCP uses this as the lifetime of
+# each connector session. The deadline is set at sign-in and refreshes keep it.
+SESSION_LIFETIME_SECONDS = 30 * 24 * 60 * 60
 
 
 class StaticBearerAuthProvider(AuthProvider):
@@ -126,6 +129,7 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
             client_storage=client_storage,
             jwt_signing_key=jwt_signing_key,
             require_authorization_consent=True,
+            fallback_refresh_token_expiry_seconds=SESSION_LIFETIME_SECONDS,
         )
 
     async def load_access_token(self, token: str) -> FastMCPAccessToken | None:

@@ -88,6 +88,14 @@ OAuth mode refuses to start without these:
   that directory via `StateDirectory=`; the server keeps its `oauth-proxy/`
   subdirectory at mode 0700 and deletes expired entries hourly.
 
+Connector sessions last 30 days from the Google sign-in; after that the
+connector asks the user to sign in with Google again. The limit is absolute:
+each refresh issues a new refresh token with the same deadline, so regular
+use does not extend it. Removing an account from the allowlist blocks it on
+its next request. To end every session at once, for example after a stolen
+token, rotate the signing key and remove the old state as described in
+[secrets-operations.md](secrets-operations.md#rotate-oauth-jwt-signing-key).
+
 Allowlist semantics:
 
 - `NZ_OPENBANK_MCP_ALLOWED_USERS` matches the verified Google email exactly.

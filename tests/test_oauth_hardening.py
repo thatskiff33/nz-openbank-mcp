@@ -489,3 +489,109 @@ async def test_allowed_account_proceeds_to_the_exchange(monkeypatch: pytest.Monk
 
     assert token.access_token == "issued"
     codes.delete.assert_not_awaited()
+
+
+class _GoogleRefresh:
+    """Stands in for the upstream OAuth client during a refresh."""
+
+    def __init__(self, response: dict[str, Any]) -> None:
+        self.response = response
+
+    async def refresh_token(self, **_: Any) -> dict[str, Any]:
+        return dict(self.response)
+
+
+@pytest.mark.parametrize(
+    "refresh_response",
+    [
+        # Google's usual refresh response: no new refresh token.
+        {"access_token": "g-access-2", "expires_in": 3599, "token_type": "Bearer"},
+        # A rotated refresh token, still with no refresh-token lifetime.
+        {
+            "access_token": "g-access-2",
+            "refresh_token": "g-refresh-2",
+            "expires_in": 3599,
+            "token_type": "Bearer",
+        },
+    ],
+)
+async def test_connector_session_ends_30_days_after_sign_in(
+    monkeypatch: pytest.MonkeyPatch, refresh_response: dict[str, Any]
+) -> None:
+    import time
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.oauth_proxy.models import ClientCode
+    from mcp.server.auth.provider import AuthorizationCode
+    from mcp.shared.auth import OAuthClientInformationFull
+    from pydantic import AnyUrl
+
+    day = 24 * 60 * 60
+    signed_in = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: float(signed_in))
+
+    provider = _provider()
+    provider.get_routes("/mcp")  # creates the JWT issuer, as mounting the server does
+    provider._token_validator.verify_token = AsyncMock(  # type: ignore[method-assign]
+        return_value=_access("owner@example.com")
+    )
+    client = OAuthClientInformationFull(
+        client_id="connector", redirect_uris=[AnyUrl("http://localhost:3000/callback")]
+    )
+    await provider._code_store.put(
+        key="c1",
+        value=ClientCode(
+            code="c1",
+            client_id="connector",
+            redirect_uri="http://localhost:3000/callback",
+            code_challenge=None,
+            code_challenge_method="S256",
+            scopes=["openid", "email", "profile"],
+            # Google's token response carries no refresh-token lifetime.
+            idp_tokens={
+                "access_token": "g-access",
+                "refresh_token": "g-refresh",
+                "expires_in": 3599,
+                "token_type": "Bearer",
+            },
+            expires_at=signed_in + 300,
+            created_at=signed_in,
+        ),
+        ttl=300,
+    )
+    signed = await provider.exchange_authorization_code(
+        client,
+        AuthorizationCode(
+            code="c1",
+            scopes=["openid", "email", "profile"],
+            expires_at=signed_in + 300,
+            client_id="connector",
+            code_challenge="unused",
+            redirect_uri=AnyUrl("http://localhost:3000/callback"),
+            redirect_uri_provided_explicitly=True,
+        ),
+    )
+    assert signed.refresh_token is not None
+
+    def expiry(refresh_token: str) -> int:
+        return int(
+            provider.jwt_issuer.verify_token(refresh_token, expected_token_use="refresh")["exp"]
+        )
+
+    assert expiry(signed.refresh_token) == signed_in + 30 * day
+
+    @asynccontextmanager
+    async def upstream() -> Any:
+        yield _GoogleRefresh(refresh_response)
+
+    monkeypatch.setattr(provider, "_upstream_oauth_client", upstream)
+    monkeypatch.setattr(time, "time", lambda: float(signed_in + 10 * day))
+    stored = await provider.load_refresh_token(client, signed.refresh_token)
+    assert stored is not None
+    refreshed = await provider.exchange_refresh_token(client, stored, stored.scopes)
+
+    # Refreshing rotates the token but keeps the sign-in deadline: it does not slide.
+    assert refreshed.refresh_token is not None
+    assert refreshed.refresh_token != signed.refresh_token
+    assert expiry(refreshed.refresh_token) == signed_in + 30 * day
