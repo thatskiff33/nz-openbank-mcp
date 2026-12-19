@@ -8,6 +8,7 @@ preserves the read-only default and avoids public MCP exposure.
 - Akahu Personal Apps: https://developers.akahu.nz/me/docs/personal-apps
 - Akahu Personal Apps advanced security: https://developers.akahu.nz/me/docs/personal-apps-advanced
 - Akahu revoke token endpoint: https://developers.akahu.nz/reference/delete_token
+- Google OAuth token revocation: https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke
 - OpenAI Runtime API keys: https://platform.openai.com/settings/organization/api-keys
 - OpenAI Tunnels management: https://platform.openai.com/settings/organization/tunnels
 
@@ -361,16 +362,17 @@ device signed in to one, may be in someone else's hands. The connector holds
 tokens issued by this server; it never receives the Akahu tokens.
 
 1. Revoke the app's access in the Google account the connector signed in
-   with, at https://myaccount.google.com/permissions. This revokes the Google
-   refresh token the server stores for that sign-in.
+   with, at https://myaccount.google.com/permissions. Google invalidates the
+   access and refresh tokens it issued to the app for that account, including
+   the ones the server stores.
 2. Sign out every connector, as in
    [Sign Out Every Connector](#sign-out-every-connector). Do this even after
    step 1. The server checks the Google access token with Google on every
-   request, without caching, but Google states that revocation can take some
-   time to take full effect and does not say that access tokens already
-   issued stop working at once. Until Google rejects it, that token lasts for
-   the `expires_in` in Google's token response, about an hour in Google's
-   examples. Deleting the server-side state ends access immediately.
+   request, without caching, but Google states that revocation "might take
+   some time" to take full effect and gives no upper bound. Until Google
+   rejects it, an access token already issued can keep working for up to the
+   `expires_in` in Google's token response (3920 seconds, about an hour, in
+   Google's examples). Deleting the server-side state ends access at once.
 3. Rotate the Akahu user token as a precaution, as in
    [Rotate Akahu User Access Token](#rotate-akahu-user-access-token).
    `nz-openbank.env` is shared, so restart both services afterwards:
