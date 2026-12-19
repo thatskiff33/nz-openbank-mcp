@@ -268,13 +268,12 @@ Routine rotation, which keeps sessions:
    `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and set
    `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to the new key.
 3. Restart `nz-openbank-http.service` and confirm a connector still works.
-4. Remove `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart. Entries
-   are re-encrypted only when the server writes them again (for example a
-   token refresh), and a client registration is written only when the
-   connector registers. So removing
-   the previous key makes every connector registered before step 3 register
-   and sign in again. Choose when that happens; until then the previous key
-   remains a live secret.
+4. Later, remove `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart.
+   Entries are re-encrypted only when the server writes them again (for
+   example on a token refresh). Any entry still under the previous key then
+   reads as a miss, and that connector registers and signs in again. Keep the
+   previous key until entries written before step 3 have been rewritten or
+   have expired, bearing in mind that it remains a live secret until removed.
 
 Rotate OAuth state encryption key after exposure:
 
