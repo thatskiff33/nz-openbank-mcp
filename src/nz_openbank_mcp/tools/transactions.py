@@ -25,6 +25,7 @@ from nz_openbank_mcp.models import Account, PendingTransaction, Transaction
 from nz_openbank_mcp.safety import (
     MAX_SHOWN_CHARS,
     ElicitationDeclinedError,
+    check_list_length,
     describe_request,
     elicit_value,
     require_write_consent,
@@ -273,6 +274,7 @@ async def search_transactions(
 
 async def _complete_issue(ctx: Any, kw: dict[str, Any]) -> None:
     check_akahu_id(kw.get("transaction_id") or "", name="transaction_id")
+    check_list_length("fields", kw.get("fields"))
     issue_type = kw["issue_type"]
     if issue_type == "DUPLICATE" and not kw.get("other_transaction_id"):
         other = await elicit_value(ctx, "Provide the paired duplicate transaction id:", str)

@@ -258,6 +258,17 @@ def test_describe_request_lists_values_and_omits_empty() -> None:
     assert "None" not in text
 
 
+def test_describe_request_refuses_lists_too_long_to_show() -> None:
+    from fastmcp.exceptions import ToolError
+
+    from nz_openbank_mcp.safety import MAX_SHOWN_ITEMS, describe_request
+
+    full = ["x"] * MAX_SHOWN_ITEMS
+    assert describe_request("Do it:", [("e", full)]).count('"x"') == MAX_SHOWN_ITEMS
+    with pytest.raises(ToolError, match=f"e has {MAX_SHOWN_ITEMS + 1} items"):
+        describe_request("Do it:", [("e", [*full, "x"])])
+
+
 async def test_require_write_consent_builds_prompt_from_kwargs(
     writable_env: None, ctx_factory: Callable[..., MagicMock]
 ) -> None:

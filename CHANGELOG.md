@@ -4,6 +4,16 @@ Notable changes per release. Full notes and downloads are on the
 [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Consent prompts refuse a list argument with more than 20 items (name-check
+  `initials`, support-ticket `fields`) before asking, so every item can be
+  read before approving.
+- On 2026-07-28 connections, pending confirmations are held per caller (the
+  OAuth client and signed-in user over HTTP), at most 16 each. One session
+  asking repeatedly no longer evicts another user's pending confirmation, and
+  a confirmation issued to one caller cannot be answered by another.
+
 ## 0.1.8 - 2026-11-07
 
 - New install route: the npm package `nz-openbank-mcp`
