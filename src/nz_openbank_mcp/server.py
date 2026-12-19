@@ -102,7 +102,15 @@ def build_http_server(
             oauth_cfg = McpOAuthConfig()
         signing_key = oauth_cfg.jwt_signing_key.get_secret_value().strip()
         if oauth_client_storage is None:
-            oauth_client_storage = durable_client_storage(Path(oauth_cfg.state_dir), signing_key)
+            if oauth_cfg.state_key_falls_back:
+                logger.warning(
+                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY is not set, so the state directory "
+                    "is encrypted with NZ_OPENBANK_MCP_JWT_SIGNING_KEY. Set a separate key; "
+                    "see docs/secrets-operations.md to keep existing sessions."
+                )
+            oauth_client_storage = durable_client_storage(
+                Path(oauth_cfg.state_dir), oauth_cfg.state_encryption_keys
+            )
         auth: AuthProvider = AllowlistedGoogleOAuthProvider(
             client_id=oauth_cfg.google_client_id,
             client_secret=oauth_cfg.google_client_secret.get_secret_value(),

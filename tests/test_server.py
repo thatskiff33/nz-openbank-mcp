@@ -709,7 +709,7 @@ def test_http_server_culls_only_durable_storage(
         state_dir=str(tmp_path),
     )
     cfg = McpHttpConfig(auth_mode="oauth")
-    durable = durable_client_storage(tmp_path, "jwt_signing_key_test_0123456789abcdef")
+    durable = durable_client_storage(tmp_path, ["jwt_signing_key_test_0123456789abcdef"])
     server_mod.build_http_server(cfg, oauth, oauth_client_storage=durable)
     server_mod.build_http_server(cfg, oauth, oauth_client_storage=MemoryStore())
     assert seen == [durable, None]
