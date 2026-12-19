@@ -14,6 +14,7 @@ Report suspected vulnerabilities through
 | Inbound bearer token (HTTP bearer mode) | `NZ_OPENBANK_MCP_BEARER_TOKEN` in the HTTP env file |
 | Google OAuth client secret (HTTP OAuth mode) | `NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET` in the HTTP env file |
 | JWT signing key (HTTP OAuth mode) | `NZ_OPENBANK_MCP_JWT_SIGNING_KEY` in the HTTP env file |
+| State encryption key (HTTP OAuth mode) | `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`, and during a rotation `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`, in the HTTP env file |
 | OAuth state directory | `$NZ_OPENBANK_MCP_STATE_DIR/oauth-proxy/`: client registrations, authorization codes, token mappings, upstream Google access and refresh tokens |
 
 The Akahu user token grants read access to every account the user connected
@@ -74,8 +75,8 @@ comes from a reverse proxy in front of a public URL such as
 | Unauthenticated HTTP access | Every HTTP MCP request requires auth; unauthenticated calls get HTTP 401. Bearer tokens must be at least 32 visible ASCII characters with at least 10 distinct characters. |
 | Open redirect or code theft via dynamic client registration | Client redirect URIs must match an allowlist. Defaults are the Claude, ChatGPT and Cursor connector callbacks plus `http://localhost:*` and `http://127.0.0.1:*`. Configured entries must be `https` with an exact path and no wildcard in the host or path, or plain `http` on a loopback host. Google's consent screen stays on. |
 | Unauthorized Google account obtains a session | Access requires `email_verified` plus an exact email match, or a hosted-domain (`hd`) claim match for Workspace accounts. The check runs before the proxy stores tokens, so a refused code is deleted and leaves nothing at rest. Every request's access token is checked again. Startup fails without an allowlist. |
-| Theft of OAuth state at rest | State is Fernet-encrypted with a key derived from the JWT signing key, in a directory kept at mode 0700. Expired entries are culled at startup and hourly. Rotating the signing key makes old entries undecryptable; they are read as misses. |
-| Weak OAuth secrets | The signing key must be at least 32 bytes with at least 10 distinct characters. The Google client secret must be non-empty, and the public base URL must be HTTPS without a query or fragment. |
+| Theft of OAuth state at rest | State is Fernet-encrypted with a key derived from the state encryption key (the JWT signing key when that is unset, with a startup warning), in a directory kept at mode 0700. Expired entries are culled at startup and hourly. Entries that neither the current nor the previous state key decrypts are read as misses. |
+| Weak OAuth secrets | The signing key and state encryption keys must be at least 32 bytes with at least 10 distinct characters, and the state encryption key must differ from the signing key. The Google client secret must be non-empty, and the public base URL must be HTTPS without a query or fragment. |
 | Network exposure of the HTTP listener | Default bind is `127.0.0.1`. The guides require loopback, or a firewalled private interface when the proxy is on another host. The systemd unit runs as a dynamic user under `ProtectSystem=strict`, `NoNewPrivileges`, an empty capability set, a system-call filter and `UMask=0077`. |
 | Secrets readable by other services | Templates keep Akahu tokens in `nz-openbank.env` (root:group 0640) and HTTP secrets in `nz-openbank-http.env` (root:root 0600), loaded only by the HTTP unit. |
 | Supply chain compromise | `uv.lock` pins dependencies with hashes; CI runs `uv sync --locked`, `pip-audit --strict --require-hashes` on the exported lock, `bandit`, CodeQL and a weekly scheduled run. Actions are pinned to commit SHAs and linted with `actionlint` and `zizmor`. Releases require a `v*` tag on `main` with a passing CI run, publish to PyPI via Trusted Publishing (OIDC) behind a reviewer-gated environment, and attach build provenance to the wheel, sdist, `.mcpb` and container image. Plugin and extension launch specs pin the exact package version. |
@@ -98,7 +99,7 @@ comes from a reverse proxy in front of a public URL such as
   can influence which read tools the model calls and what it says about the
   results.
 - **Host compromise is out of scope.** An attacker with access to the process
-  environment, env files, memory, or the state directory plus the signing key
+  environment, env files, memory, or the state directory plus its encryption key
   (including backups) can read every secret listed above.
 - **Shared Akahu identity in HTTP mode.** Every allowlisted user or bearer
   holder acts as the same Akahu user, with no per-user separation.

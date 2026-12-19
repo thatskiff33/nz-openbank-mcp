@@ -4,6 +4,16 @@ Notable changes per release. Full notes and downloads are on the
 [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Upgrading
+
+- **HTTP OAuth mode: set a separate state encryption key.** The new `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` encrypts the OAuth state directory, so the JWT signing key no longer protects the stored Google refresh tokens. Generate it with `openssl rand -base64 48`; it must differ from the signing key. Until it is set, the server keeps encrypting the state with the signing key and logs a warning at startup, so upgrading signs no one out. To move across without signing anyone out, set the new key and set `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` to the current signing key; [Secrets operations](docs/secrets-operations.md) has the steps.
+
+### Other changes
+
+- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` allows rotating the state encryption key with an overlap: the server still decrypts entries written under the previous key and writes only with the current one.
+
 ## 0.1.8 - 2026-11-07
 
 - New install route: the npm package `nz-openbank-mcp`
