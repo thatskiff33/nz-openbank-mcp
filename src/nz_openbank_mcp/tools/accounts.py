@@ -67,7 +67,7 @@ async def list_accounts() -> dict[str, Any]:
 async def get_account(account_id: str) -> dict[str, Any]:
     """Fetch a single account by id.
 
-    Returns the same shape as one entry in list_accounts["accounts"]:
+    Returns the same shape as one entry in acct_list_accounts["accounts"]:
     id, name, type, status, formatted_account, connection,
     balance (formatted with currency), currency.
 
@@ -106,7 +106,7 @@ async def get_pending_transactions(account_id: str) -> dict[str, Any]:
 
 @server.tool(title="Get Account Balance", annotations=READ_ONLY_ANNOTATIONS)
 async def get_account_balance(account_id: str) -> dict[str, Any]:
-    """Return just the balance for an account. Cheaper than get_account.
+    """Return just the balance for an account. Cheaper than acct_get_account.
 
     Returns {"id", "balance", "available", "currency"} where balance and
     available are currency-formatted strings (e.g. "$2,543.21" or "USD 100.00")
@@ -135,15 +135,18 @@ async def get_account_balance(account_id: str) -> dict[str, Any]:
     annotations=REFRESH_ANNOTATIONS,
 )
 @require_write_consent(
-    "Refresh data for all your connected accounts. This is rate-limited by your bank.",
+    "Refresh data for all your connected accounts. Akahu may skip an account refreshed "
+    "within its rest period (1 hour for a Personal App).",
     namespace=NAMESPACE,
     automatable=True,
 )
 async def refresh_all_accounts(*, ctx: Context) -> dict[str, Any]:
     """Trigger Akahu to fetch fresh data for every connected account.
 
-    Rate-limited by your bank. Idempotent within rate-limit windows. Use
-    before a query that needs the freshest balance or transaction data.
+    Akahu limits refreshes: it may skip an account refreshed within its
+    rest period (1 hour for a Personal App), so calling again soon after does
+    not force new data. Use before a query that needs the freshest balance or
+    transaction data.
     Requires write consent unless AKAHU_AUTOMATION_BYPASS=true. Returns
     {"success": bool, "message": str | None}.
     """
@@ -161,7 +164,8 @@ async def _check_account_id(_ctx: Any, kw: dict[str, Any]) -> None:
 )
 @require_write_consent(
     lambda kw: describe_request(
-        "Refresh data for one account. Rate-limited by your bank.",
+        "Refresh data for one account. Akahu may skip it if it was refreshed "
+        "within its rest period (1 hour for a Personal App).",
         [("account", kw.get("account_id"))],
     ),
     namespace=NAMESPACE,
@@ -171,9 +175,11 @@ async def _check_account_id(_ctx: Any, kw: dict[str, Any]) -> None:
 async def refresh_account(*, ctx: Context, account_id: str) -> dict[str, Any]:
     """Trigger Akahu to fetch fresh data for one specific account.
 
-    Rate-limited by your bank. Idempotent within rate-limit windows. Use
-    when you only need to refresh one account (e.g. checking before a
-    payday lookup). Requires write consent unless AKAHU_AUTOMATION_BYPASS=true.
+    Akahu limits refreshes: it may skip the account if it was refreshed
+    within its rest period (1 hour for a Personal App), so calling again soon
+    after does not force new data. Use when you only need to refresh one
+    account (e.g. checking before a payday lookup). Requires write consent
+    unless AKAHU_AUTOMATION_BYPASS=true.
 
     Returns {"success": bool, "message": str | None, "account_id": str}.
 

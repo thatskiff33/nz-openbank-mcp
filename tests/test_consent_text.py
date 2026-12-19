@@ -39,7 +39,8 @@ async def test_refresh_all_prompt(
     ctx = ctx_factory()
     await refresh_all_accounts(ctx=ctx)
     assert _prompt(ctx) == (
-        "Confirm: Refresh data for all your connected accounts. This is rate-limited by your bank."
+        "Confirm: Refresh data for all your connected accounts. Akahu may skip an account "
+        "refreshed within its rest period (1 hour for a Personal App)."
     )
 
 
@@ -52,7 +53,7 @@ async def test_verify_name_prompt_with_only_a_family_name(
     await verify_name(ctx=ctx, family_name="Smith")
     assert _prompt(ctx) == (
         "Confirm: Send this name to Akahu to check against the holder of every connected "
-        "source. This sends an identity check to your bank and may incur a per-call charge.\n"
+        "source. Akahu may charge for each successful check, depending on your app's plan.\n"
         '- family name: "Smith"'
     )
 

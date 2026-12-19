@@ -79,7 +79,7 @@ off until you turn writes on.
 | `acct_refresh_all_accounts` | yes | Ask Akahu to fetch fresh data for every account |
 | `acct_refresh_account` | yes | Ask Akahu to fetch fresh data for one account |
 | `txn_report_transaction_issue` | yes | Open a support ticket with Akahu about a transaction |
-| `id_verify_name` | yes | Check a name against the account holder; needs an extra scope (see [Limits](https://github.com/thatskiff33/nz-openbank-mcp#limits)) and may be charged per call |
+| `id_verify_name` | yes | Check a name against the account holder; needs an extra scope (see [Limits](https://github.com/thatskiff33/nz-openbank-mcp#limits)) and Akahu may charge for each successful check, depending on your app's plan |
 
 </details>
 
@@ -315,7 +315,12 @@ banks, payments or webhooks.
 
 `id_verify_name` needs a scope you enable for your Personal App at
 [my.akahu.nz/developers](https://my.akahu.nz/developers); without it Akahu
-answers 403.
+answers 403. Akahu may charge for each successful check, depending on your
+app's plan.
+
+Akahu limits refreshes: `acct_refresh_all_accounts` and `acct_refresh_account`
+may skip an account refreshed within Akahu's rest period (1 hour for a
+Personal App).
 
 Pending transactions have no id, can change before they settle, and are
 marked `"pending": true`.
@@ -326,6 +331,11 @@ items (100 and 50 by default, up to 500). When a result is full, it has
 or a narrower date range before adding anything up. They also read at most
 20 pages of results from Akahu per call. When a range holds more, the result
 has `"truncated": true`; ask again with a narrower date range.
+
+Without dates, `txn_get_transactions` reads all the history Akahu holds (up
+to 2 years for a Personal App). Akahu does not document the order it returns
+transactions in, so a full result is not reliably the newest; pass a start
+date for recent activity.
 
 Reads and account refreshes are tried up to three times on network errors
 and Akahu server errors. Support tickets and name checks are sent once,
