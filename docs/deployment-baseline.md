@@ -39,6 +39,23 @@ Run the HTTP server as a single process. On 2026-07-28 MCP connections, write
 consent spans two requests and its state is held in process memory, so a
 retry that lands on another worker is refused.
 
+In OAuth mode, anyone who can reach `/register` can add a client
+registration to `NZ_OPENBANK_MCP_STATE_DIR` without signing in. The Caddy
+example rate limits it and unused registrations are deleted after 30 days,
+but a sustained flood from many addresses can still grow the directory. Bound
+the damage so a full disk cannot take down other services on the host:
+
+- Put the state directory on its own small filesystem (a dedicated volume or
+  a loop-mounted image of a few hundred MB is ample), or apply a filesystem
+  project quota to it. For the container, back the state volume with a
+  size-limited filesystem.
+- Monitor its size and file count, and alert on sudden growth. Normal use is
+  a few files per connected client and session.
+
+If it fills anyway, sign-in fails until space is freed; deleting the
+`oauth-proxy/` directory clears it at the cost of every connector signing in
+again (see `docs/secrets-operations.md`).
+
 Apart from the public HTTPS deployment below, do not expose this banking MCP
 surface through Caddy, nginx, ngrok, or another internet-reachable reverse
 proxy. A public endpoint turns a local personal-banking tool into a remote
