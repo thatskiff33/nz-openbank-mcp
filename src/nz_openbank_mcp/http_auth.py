@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import hmac
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlparse
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 from fastmcp.server.auth import AccessToken as FastMCPAccessToken
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.auth.jwt_issuer import derive_jwt_key
@@ -58,7 +58,7 @@ class DurableOAuthStorage(FernetEncryptionWrapper):
     write-once entries (codes, transactions, rotated tokens) need a sweep.
     """
 
-    def __init__(self, files: FileTreeStore, fernet: Fernet) -> None:
+    def __init__(self, files: FileTreeStore, fernet: Fernet | MultiFernet) -> None:
         super().__init__(key_value=files, fernet=fernet, raise_on_decryption_error=False)
         self._files = files
 
@@ -66,11 +66,13 @@ class DurableOAuthStorage(FernetEncryptionWrapper):
         await self._files.cull()
 
 
-def durable_client_storage(state_dir: Path, signing_key: str) -> DurableOAuthStorage:
+def durable_client_storage(state_dir: Path, keys: Sequence[str]) -> DurableOAuthStorage:
     """Encrypted on-disk store for OAuth client registrations and upstream tokens.
 
-    Rotating the signing key makes existing entries undecryptable; they are read
-    as misses, so clients re-register instead of the server failing.
+    keys are newest first: writes use the first, reads accept any of them, so a
+    previous key keeps existing entries readable during a rotation. Entries no
+    key decrypts are read as misses, so clients re-register instead of the
+    server failing.
     """
     directory = state_dir / "oauth-proxy"
     try:
@@ -85,10 +87,13 @@ def durable_client_storage(state_dir: Path, signing_key: str) -> DurableOAuthSto
         raise ValueError(
             f"NZ_OPENBANK_MCP_STATE_DIR is not writable: {state_dir} ({exc.strerror})"
         ) from exc
-    encryption_key = derive_jwt_key(
-        low_entropy_material=signing_key, salt="nz-openbank-mcp-oauth-storage"
-    )
-    return DurableOAuthStorage(store, Fernet(key=encryption_key))
+    # The salt is unchanged from when the signing key encrypted this store, so
+    # that key works as a previous key while migrating to a separate one.
+    fernets = [
+        Fernet(key=derive_jwt_key(low_entropy_material=key, salt="nz-openbank-mcp-oauth-storage"))
+        for key in keys
+    ]
+    return DurableOAuthStorage(store, MultiFernet(fernets))
 
 
 class AllowlistedGoogleOAuthProvider(GoogleProvider):

@@ -18,6 +18,8 @@ from nz_openbank_mcp.http_auth import AllowlistedGoogleOAuthProvider, durable_cl
 from tests.conftest import STATE_DIR
 
 SIGNING_KEY = "jwt_signing_key_test_0123456789abcdef"
+STATE_KEY = "state_encryption_key_test_0123456789abcdef"
+NEW_STATE_KEY = "rotated_state_key_test_0123456789abcdef"
 
 
 def _oauth_config(**overrides: Any) -> McpOAuthConfig:
@@ -245,14 +247,14 @@ def test_signing_key_does_not_depend_on_client_secret() -> None:
     assert first._jwt_signing_key == rotated._jwt_signing_key
 
 
-async def test_durable_storage_persists_and_rotates(tmp_path: Path) -> None:
-    store = durable_client_storage(tmp_path, SIGNING_KEY)
+async def test_durable_storage_persists_and_unknown_key_reads_as_miss(tmp_path: Path) -> None:
+    store = durable_client_storage(tmp_path, [STATE_KEY])
     await store.put(key="client-1", value={"client_id": "client-1"}, collection="clients")
 
-    reopened = durable_client_storage(tmp_path, SIGNING_KEY)
+    reopened = durable_client_storage(tmp_path, [STATE_KEY])
     assert await reopened.get(key="client-1", collection="clients") == {"client_id": "client-1"}
 
-    rotated = durable_client_storage(tmp_path, "rotated_signing_key_0123456789abcdef")
+    rotated = durable_client_storage(tmp_path, [NEW_STATE_KEY])
     assert await rotated.get(key="client-1", collection="clients") is None
 
     directory = tmp_path / "oauth-proxy"
@@ -260,6 +262,123 @@ async def test_durable_storage_persists_and_rotates(tmp_path: Path) -> None:
         assert stat.S_IMODE(directory.stat().st_mode) == 0o700
     stored = b"".join(p.read_bytes() for p in directory.rglob("*") if p.is_file())
     assert b'client-1"}' not in stored
+
+
+async def test_previous_state_key_reads_while_writes_use_current(tmp_path: Path) -> None:
+    old = durable_client_storage(tmp_path, [STATE_KEY])
+    await old.put(key="before", value={"v": 1}, collection="clients")
+
+    overlap = durable_client_storage(tmp_path, [NEW_STATE_KEY, STATE_KEY])
+    assert await overlap.get(key="before", collection="clients") == {"v": 1}
+    await overlap.put(key="after", value={"v": 2}, collection="clients")
+
+    current_only = durable_client_storage(tmp_path, [NEW_STATE_KEY])
+    assert await current_only.get(key="after", collection="clients") == {"v": 2}
+    assert await current_only.get(key="before", collection="clients") is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"state_encryption_key": "short"}, "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY of at least"),
+        ({"state_encryption_key": "k" * 48}, "STATE_ENCRYPTION_KEY looks low-entropy"),
+        ({"state_encryption_key": SIGNING_KEY}, "must differ from NZ_OPENBANK_MCP_JWT"),
+        (
+            {"state_encryption_key_previous": STATE_KEY},
+            "_PREVIOUS needs NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY",
+        ),
+        (
+            {"state_encryption_key": STATE_KEY, "state_encryption_key_previous": "short"},
+            "_PREVIOUS of at least",
+        ),
+        (
+            {"state_encryption_key": STATE_KEY, "state_encryption_key_previous": STATE_KEY},
+            "_PREVIOUS must differ",
+        ),
+    ],
+)
+def test_state_encryption_keys_validated(overrides: dict[str, str], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _oauth_config(**overrides)
+
+
+def test_state_encryption_keys_hidden_from_repr() -> None:
+    cfg = _oauth_config(state_encryption_key=NEW_STATE_KEY, state_encryption_key_previous=STATE_KEY)
+
+    assert NEW_STATE_KEY not in repr(cfg)
+    assert STATE_KEY not in repr(cfg)
+
+
+def test_state_encryption_keys_fall_back_to_signing_key(
+    fake_env: None, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from nz_openbank_mcp.server import build_http_server
+
+    cfg = _oauth_config(state_dir=str(tmp_path))
+    with caplog.at_level(logging.WARNING, logger="nz_openbank_mcp.server"):
+        build_http_server(McpHttpConfig(auth_mode="oauth"), cfg)
+
+    assert cfg.state_encryption_keys == [SIGNING_KEY]
+    assert "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY is not set" in caplog.text
+
+
+def test_separate_state_key_set_logs_no_fallback_warning(
+    fake_env: None, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from nz_openbank_mcp.server import build_http_server
+
+    cfg = _oauth_config(state_dir=str(tmp_path), state_encryption_key=f" {STATE_KEY}\n")
+    with caplog.at_level(logging.WARNING, logger="nz_openbank_mcp.server"):
+        build_http_server(McpHttpConfig(auth_mode="oauth"), cfg)
+
+    assert cfg.state_encryption_keys == [STATE_KEY]
+    assert "STATE_ENCRYPTION_KEY" not in caplog.text
+
+
+def _register_client(mcp: Any) -> str:
+    cfg = McpHttpConfig(auth_mode="oauth")
+    app = mcp.http_app(path=cfg.path, transport="streamable-http")
+    with TestClient(app) as client:
+        response = client.post(
+            "/register",
+            json={
+                "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+        )
+    return str(response.json()["client_id"])
+
+
+def test_migration_from_signing_key_keeps_registrations(fake_env: None, tmp_path: Path) -> None:
+    import asyncio
+
+    from nz_openbank_mcp.server import build_http_server
+
+    cfg = McpHttpConfig(auth_mode="oauth")
+    before = _register_client(build_http_server(cfg, _oauth_config(state_dir=str(tmp_path))))
+
+    migrated = build_http_server(
+        cfg,
+        _oauth_config(
+            state_dir=str(tmp_path),
+            state_encryption_key=STATE_KEY,
+            state_encryption_key_previous=SIGNING_KEY,
+        ),
+    )
+    assert asyncio.run(migrated.auth.get_client(before)) is not None  # type: ignore[union-attr]
+
+    after = _register_client(migrated)
+    collection = "mcp-oauth-proxy-clients"
+    signing_only = durable_client_storage(tmp_path, [SIGNING_KEY])
+    assert asyncio.run(signing_only.get(key=after, collection=collection)) is None
+    state_only = durable_client_storage(tmp_path, [STATE_KEY])
+    assert asyncio.run(state_only.get(key=after, collection=collection)) is not None
 
 
 def test_http_server_uses_durable_storage_by_default(fake_env: None, tmp_path: Path) -> None:
@@ -384,13 +503,13 @@ def test_unwritable_state_dir_names_the_setting(tmp_path: Path) -> None:
     blocker.write_text("")
 
     with pytest.raises(ValueError, match="NZ_OPENBANK_MCP_STATE_DIR is not writable"):
-        durable_client_storage(blocker, SIGNING_KEY)
+        durable_client_storage(blocker, [SIGNING_KEY])
 
 
 async def test_cull_removes_expired_state_files(tmp_path: Path) -> None:
     import asyncio
 
-    store = durable_client_storage(tmp_path, SIGNING_KEY)
+    store = durable_client_storage(tmp_path, [SIGNING_KEY])
     await store.put(key="gone", value={"v": 1}, collection="mcp-authorization-codes", ttl=0.05)
     await store.put(key="kept", value={"v": 2}, collection="mcp-authorization-codes", ttl=600)
     await asyncio.sleep(0.1)

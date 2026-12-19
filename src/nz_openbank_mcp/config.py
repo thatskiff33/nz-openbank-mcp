@@ -385,7 +385,23 @@ class McpOAuthConfig(_Settings):
             "NZ_OPENBANK_MCP_JWT_SIGNING_KEY",
             "OPENBANK_MCP_JWT_SIGNING_KEY",
         ),
-        description="Key for FastMCP-issued tokens and client storage encryption",
+        description="Key that signs FastMCP-issued tokens",
+    )
+    state_encryption_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices(
+            "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY",
+            "OPENBANK_MCP_STATE_ENCRYPTION_KEY",
+        ),
+        description="Key that encrypts the state directory; falls back to the signing key",
+    )
+    state_encryption_key_previous: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices(
+            "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS",
+            "OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS",
+        ),
+        description="Former state encryption key, still accepted for reads during rotation",
     )
     state_dir: str = Field(
         default="",
@@ -464,7 +480,9 @@ class McpOAuthConfig(_Settings):
                 "oauth allowlist is required for HTTP oauth mode. Set allowed users "
                 "or allowed domains."
             )
-        _check_signing_key(self.jwt_signing_key.get_secret_value().strip())
+        signing_key = self.jwt_signing_key.get_secret_value().strip()
+        _check_key("NZ_OPENBANK_MCP_JWT_SIGNING_KEY", signing_key)
+        self._check_state_encryption_keys(signing_key)
         if not self.state_dir or not Path(self.state_dir).is_absolute():
             raise ValueError(
                 "NZ_OPENBANK_MCP_STATE_DIR must be an absolute path for HTTP oauth mode"
@@ -474,6 +492,44 @@ class McpOAuthConfig(_Settings):
         for pattern in self.allowed_redirect_uri_list:
             _validate_redirect_pattern(pattern)
         return self
+
+    def _check_state_encryption_keys(self, signing_key: str) -> None:
+        current = self.state_encryption_key.get_secret_value().strip()
+        previous = self.state_encryption_key_previous.get_secret_value().strip()
+        if current:
+            _check_key("NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY", current)
+            if current == signing_key:
+                raise ValueError(
+                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY must differ from "
+                    f"NZ_OPENBANK_MCP_JWT_SIGNING_KEY. {KEYGEN_HINT}"
+                )
+        if previous:
+            if not current:
+                raise ValueError(
+                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS needs "
+                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY to be set"
+                )
+            _check_key("NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS", previous)
+            if previous == current:
+                raise ValueError(
+                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS must differ from "
+                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY"
+                )
+
+    @property
+    def state_key_falls_back(self) -> bool:
+        """True when the state directory is encrypted with the signing key."""
+        return not self.state_encryption_key.get_secret_value().strip()
+
+    @property
+    def state_encryption_keys(self) -> list[str]:
+        """State encryption keys, newest first: writes use the first, reads try each."""
+        keys = [
+            self.state_encryption_key.get_secret_value().strip()
+            or self.jwt_signing_key.get_secret_value().strip(),
+            self.state_encryption_key_previous.get_secret_value().strip(),
+        ]
+        return [key for key in keys if key]
 
     @property
     def allowed_redirect_uri_list(self) -> list[str]:
@@ -507,14 +563,14 @@ def _low_diversity(secret: str) -> bool:
     return len(set(secret)) < MIN_SECRET_DISTINCT_CHARS
 
 
-def _check_signing_key(key: str) -> None:
+def _check_key(setting: str, key: str) -> None:
     if len(key.encode("utf-8")) < MIN_JWT_SIGNING_KEY_BYTES:
         raise ValueError(
-            f"NZ_OPENBANK_MCP_JWT_SIGNING_KEY of at least {MIN_JWT_SIGNING_KEY_BYTES} "
+            f"{setting} of at least {MIN_JWT_SIGNING_KEY_BYTES} "
             "bytes is required for HTTP oauth mode"
         )
     if _low_diversity(key):
-        raise ValueError(f"NZ_OPENBANK_MCP_JWT_SIGNING_KEY looks low-entropy. {KEYGEN_HINT}")
+        raise ValueError(f"{setting} looks low-entropy. {KEYGEN_HINT}")
 
 
 def _validate_redirect_pattern(pattern: str) -> None:

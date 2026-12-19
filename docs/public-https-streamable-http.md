@@ -56,6 +56,7 @@ NZ_OPENBANK_MCP_ALLOWED_USERS=you@example.com
 # Or, for Google Workspace accounts only:
 # NZ_OPENBANK_MCP_ALLOWED_DOMAINS=example.com
 NZ_OPENBANK_MCP_JWT_SIGNING_KEY=REPLACE_WITH_OUTPUT_OF_openssl_rand_base64_48
+NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY=REPLACE_WITH_A_SECOND_OUTPUT_OF_openssl_rand_base64_48
 NZ_OPENBANK_MCP_HTTP_HOST=127.0.0.1
 NZ_OPENBANK_MCP_HTTP_PORT=8091
 NZ_OPENBANK_MCP_HTTP_PATH=/mcp
@@ -79,14 +80,27 @@ OAuth mode refuses to start without these:
 
 - `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`: at least 32 bytes with at least 10
   distinct characters. Signs the tokens the
-  server issues to connectors and encrypts stored client registrations. It is
-  independent of the Google client secret, so rotating that secret does not
-  log anyone out. Generate it with `openssl rand -base64 48`.
+  server issues to connectors. It is independent of the Google client secret,
+  so rotating that secret does not log anyone out. Generate it with
+  `openssl rand -base64 48`.
 - `NZ_OPENBANK_MCP_STATE_DIR`: absolute directory for encrypted client
   registrations and the upstream Google tokens behind issued sessions.
   `nz-openbank-http.service` sets it to `/var/lib/nz-openbank-http` and creates
   that directory via `StateDirectory=`; the server keeps its `oauth-proxy/`
   subdirectory at mode 0700 and deletes expired entries hourly.
+
+Strongly recommended:
+
+- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`: encrypts everything in the state
+  directory. Same length and character rules as the signing key, and it must
+  differ from it. Generate it separately with `openssl rand -base64 48`. When
+  it is unset, the server encrypts the state with the signing key and logs a
+  warning at startup.
+- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`: set only while rotating the
+  state encryption key. The server still decrypts entries written under it but
+  writes only with the current key. It needs
+  `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to be set.
+  [Secrets operations](secrets-operations.md) has the rotation steps.
 
 Allowlist semantics:
 
