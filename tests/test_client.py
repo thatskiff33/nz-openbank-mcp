@@ -31,7 +31,8 @@ def test_missing_credentials_refuses_client_init(
     from nz_openbank_mcp.safety import MissingCredentialsError
 
     monkeypatch.setenv("AKAHU_USER_TOKEN", "")
-    with pytest.raises(MissingCredentialsError):
+    # The message must say where tokens go, since the user sees it in their host.
+    with pytest.raises(MissingCredentialsError, match=r"plugin settings.*extension settings"):
         AkahuClient(AkahuConfig())
 
 

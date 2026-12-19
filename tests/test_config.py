@@ -208,7 +208,7 @@ def test_http_config_requires_bearer_token(monkeypatch: pytest.MonkeyPatch, fake
     monkeypatch.delenv("NZ_OPENBANK_MCP_BEARER_TOKEN", raising=False)
     monkeypatch.delenv("OPENBANK_MCP_BEARER_TOKEN", raising=False)
 
-    with pytest.raises(ValidationError, match="bearer token"):
+    with pytest.raises(ValidationError, match="NZ_OPENBANK_MCP_BEARER_TOKEN is required"):
         McpHttpConfig()
 
 
@@ -218,7 +218,7 @@ def test_http_config_rejects_relative_path(monkeypatch: pytest.MonkeyPatch, fake
     monkeypatch.setenv("NZ_OPENBANK_MCP_BEARER_TOKEN", BEARER)
     monkeypatch.setenv("NZ_OPENBANK_MCP_HTTP_PATH", "mcp")
 
-    with pytest.raises(ValidationError, match="http path"):
+    with pytest.raises(ValidationError, match="NZ_OPENBANK_MCP_HTTP_PATH"):
         McpHttpConfig()
 
 
@@ -269,18 +269,17 @@ def test_oauth_config_loads_akahu_prefixed_aliases(
 
 
 @pytest.mark.parametrize(
-    ("missing_key", "message"),
+    "missing_key",
     [
-        ("NZ_OPENBANK_MCP_GOOGLE_CLIENT_ID", "client id"),
-        ("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", "client secret"),
-        ("NZ_OPENBANK_MCP_PUBLIC_BASE_URL", "public base url"),
+        "NZ_OPENBANK_MCP_GOOGLE_CLIENT_ID",
+        "NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET",
+        "NZ_OPENBANK_MCP_PUBLIC_BASE_URL",
     ],
 )
 def test_oauth_config_requires_core_fields(
     monkeypatch: pytest.MonkeyPatch,
     clean_oauth_env: None,
     missing_key: str,
-    message: str,
 ) -> None:
     from nz_openbank_mcp.config import McpOAuthConfig
 
@@ -294,7 +293,7 @@ def test_oauth_config_requires_core_fields(
     for key, value in values.items():
         monkeypatch.setenv(key, value)
 
-    with pytest.raises(ValidationError, match=message):
+    with pytest.raises(ValidationError, match=f"{missing_key} is required"):
         McpOAuthConfig()
 
 
@@ -307,7 +306,9 @@ def test_oauth_config_requires_allowlist(
     monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", "google-secret")
     monkeypatch.setenv("NZ_OPENBANK_MCP_PUBLIC_BASE_URL", "https://mcp.example.com/openbank-mcp")
 
-    with pytest.raises(ValidationError, match="allowlist"):
+    with pytest.raises(
+        ValidationError, match="NZ_OPENBANK_MCP_ALLOWED_USERS or NZ_OPENBANK_MCP_ALLOWED_DOMAINS"
+    ):
         McpOAuthConfig()
 
 
