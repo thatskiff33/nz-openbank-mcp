@@ -63,6 +63,33 @@ async def test_verify_name_blocks_in_readonly(
         await verify_name(ctx=ctx, family_name="Person")
 
 
+async def test_verify_name_refuses_too_many_initials_before_asking(
+    writable_env: None, ctx_factory: Callable[..., MagicMock], patched_client: MagicMock
+) -> None:
+    from fastmcp.exceptions import ToolError
+
+    from nz_openbank_mcp.safety import MAX_SHOWN_ITEMS
+    from nz_openbank_mcp.tools.identity import verify_name
+
+    ctx = ctx_factory(elicit_action="accept")
+    with pytest.raises(ToolError, match=f"initials has {MAX_SHOWN_ITEMS + 1} items"):
+        await verify_name(ctx=ctx, family_name="Person", initials=["J"] * (MAX_SHOWN_ITEMS + 1))
+    ctx.elicit.assert_not_awaited()
+    patched_client.verify_name.assert_not_awaited()
+
+
+async def test_check_name_args_refuses_too_many_initials() -> None:
+    from fastmcp.exceptions import ToolError
+
+    from nz_openbank_mcp.safety import MAX_SHOWN_ITEMS
+    from nz_openbank_mcp.tools.identity import _check_name_args
+
+    with pytest.raises(ToolError, match=f"initials has {MAX_SHOWN_ITEMS + 1} items"):
+        await _check_name_args(
+            None, {"family_name": "Person", "initials": ["J"] * (MAX_SHOWN_ITEMS + 1)}
+        )
+
+
 async def test_verify_name_global_accept(
     writable_env: None, ctx_factory: Callable[..., MagicMock], patched_client: MagicMock
 ) -> None:
@@ -98,7 +125,7 @@ async def test_verify_name_account_scoped_accept(
     )
     assert ctx.elicit.await_args[0][0] == (
         "Confirm: Send this name to Akahu to check against the holder of one account. "
-        "This sends an identity check to your bank and may incur a per-call charge.\n"
+        "Akahu may charge for each successful check, depending on your app's plan.\n"
         '- family name: "Person"\n'
         '- given name: "Fixture"\n'
         '- middle name: "W"\n'
