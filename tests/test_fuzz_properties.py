@@ -87,6 +87,32 @@ def test_akahu_bound_invariants(text: str | None, end: bool) -> None:
     props.check_akahu_bound(text, end=end)
 
 
+EDGE_DATES = [
+    "",
+    "2026-04-07",
+    "2026-04-07T10:00:00Z",
+    "0001-01-01",
+    "0001-03-31",
+    "0001-04-01",
+    "0001-04-01T00:00:00+14:00",
+    "0001-01-01T00:00:00+14:00",
+    "9999-12-31",
+    "9999-12-31T23:00:00-12:00",
+    "2026-02-30",
+    "soon",
+]
+
+
+@pytest.mark.parametrize("text", EDGE_DATES)
+def test_nz_day_invariants(text: str) -> None:
+    props.check_nz_day(text)
+
+
+@pytest.mark.parametrize("end_date", [None, "   ", *EDGE_DATES])
+def test_search_start_invariants(end_date: str | None) -> None:
+    props.check_search_start(end_date)
+
+
 @pytest.mark.parametrize(
     "amount",
     [
@@ -232,6 +258,10 @@ def test_seeded_random_inputs_hold_every_invariant() -> None:
     for _ in range(400):
         text = _random_text(rng)
         props.check_parse_iso_date(text)
+        props.check_nz_day(rng.choice(prefixes) + text)
+        props.check_search_start(
+            f"{rng.randint(1, 9999):04d}-0{rng.randint(1, 9)}-1{rng.randint(0, 9)}"
+        )
         props.check_akahu_bound(rng.choice(prefixes) + text, end=rng.random() < 0.5)
         props.check_shown(_random_text(rng, LIMIT + 20) if rng.random() < 0.1 else text)
         props.check_describe_request(
@@ -292,6 +322,29 @@ def test_akahu_bound_property_fails_on_a_valid_day_refused(
     monkeypatch.setattr(formatting, "akahu_bound", refuse)
     with pytest.raises(AssertionError, match="refused"):
         props.check_akahu_bound("2026-04-07", end=False)
+
+
+def test_search_start_property_fails_on_an_overflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nz_openbank_mcp.tools import transactions
+
+    def overflow(end_date: str | None) -> str | None:
+        raise OverflowError("date value out of range")
+
+    monkeypatch.setattr(transactions, "default_search_start", overflow)
+    with pytest.raises(OverflowError):
+        props.check_search_start("0001-03-01")
+
+
+def test_search_start_property_fails_on_a_wrong_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nz_openbank_mcp.tools import transactions
+
+    monkeypatch.setattr(
+        transactions,
+        "default_search_start",
+        lambda end_date: formatting.akahu_bound("2026-01-01", end=False),
+    )
+    with pytest.raises(AssertionError):
+        props.check_search_start("2026-04-07")
 
 
 def test_format_money_property_fails_on_a_lost_sign(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -21,6 +21,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
   needs to sign in again.
 - Date filters of `0001-01-01` as a start or `9999-12-31` as an end are now
   refused with a clear "out of range" error instead of an internal overflow.
+  So is a `txn_search` `end_date` without `start_date` whose default 90-day
+  window would begin before 0001-01-02, or a timestamp whose NZ day falls
+  outside the years 1 to 9999.
 - OAuth mode: client registrations made through the public `/register`
   endpoint now expire 30 days after their last successful sign-in or token
   refresh, and the hourly cleanup deletes expired ones. Registrations stored

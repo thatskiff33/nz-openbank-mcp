@@ -268,9 +268,7 @@ async def search_transactions(
     end = akahu_bound(end_date, end=True)
     start = akahu_bound(start_date, end=False)
     if start is None:
-        last_day = nz_day(end_date or "") if end else nz_today()
-        first_day = last_day - timedelta(days=SEARCH_DEFAULT_DAYS - 1)
-        start = akahu_bound(first_day.isoformat(), end=False)
+        start = default_search_start(end_date)
     client = deps.get_client()
     needle = query.lower()
 
@@ -281,6 +279,24 @@ async def search_transactions(
         return needle in haystack
 
     return await _scan(client, client.iter_transactions(start=start, end=end), keep, limit)
+
+
+def default_search_start(end_date: str | None) -> str | None:
+    """Akahu `start` for the SEARCH_DEFAULT_DAYS NZ days ending on end_date, or today.
+
+    `end_date` must already have passed `akahu_bound`. Raises ValueError when
+    the window would begin before 0001-01-02, the first day Akahu's exclusive
+    `start` can express.
+    """
+    try:
+        last_day = nz_day(end_date) if end_date and end_date.strip() else nz_today()
+        first_day = last_day - timedelta(days=SEARCH_DEFAULT_DAYS - 1)
+        return akahu_bound(first_day.isoformat(), end=False)
+    except OverflowError, ValueError:
+        raise ValueError(
+            f"end_date {end_date!r} is out of range for the default "
+            f"{SEARCH_DEFAULT_DAYS}-day search window"
+        ) from None
 
 
 async def _complete_issue(ctx: Any, kw: dict[str, Any]) -> None:

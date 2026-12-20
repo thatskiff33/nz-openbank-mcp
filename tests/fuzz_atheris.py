@@ -74,6 +74,25 @@ def _akahu_bound(fdp: atheris.FuzzedDataProvider) -> None:
         props.check_akahu_bound(_text(fdp), end=end)
 
 
+def _end_date(fdp: atheris.FuzzedDataProvider) -> str:
+    """Mostly days and timestamps, many near the ends of the calendar."""
+    kind = fdp.ConsumeIntInRange(0, 2)
+    if kind == 0:
+        return _text(fdp)
+    year = fdp.PickValueInList([1, 2, 9999, fdp.ConsumeIntInRange(1, 9999)])
+    day = f"{year:04d}-{fdp.ConsumeIntInRange(1, 12):02d}-{fdp.ConsumeIntInRange(1, 31):02d}"
+    if kind == 1:
+        return day
+    offset = fdp.PickValueInList(["", "Z", "+14:00", "-12:00", "+13:00"])
+    return f"{day}T{fdp.ConsumeIntInRange(0, 23):02d}:00:00{offset}"
+
+
+def _nz_day_and_search(fdp: atheris.FuzzedDataProvider) -> None:
+    value = _end_date(fdp)
+    props.check_nz_day(value)
+    props.check_search_start(value if fdp.ConsumeBool() else None)
+
+
 def _format_money(fdp: atheris.FuzzedDataProvider) -> None:
     kind = fdp.ConsumeIntInRange(0, 2)
     amount: float | int | Decimal
@@ -124,6 +143,7 @@ def _config(fdp: atheris.FuzzedDataProvider) -> None:
 TARGETS: tuple[Callable[[atheris.FuzzedDataProvider], None], ...] = (
     _parse_iso_date,
     _akahu_bound,
+    _nz_day_and_search,
     _format_money,
     _shown,
     _describe_request,

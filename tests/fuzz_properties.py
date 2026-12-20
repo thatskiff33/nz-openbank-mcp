@@ -24,6 +24,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
 from nz_openbank_mcp import config, formatting, safety
+from nz_openbank_mcp.tools import transactions
 
 _DATE_ONLY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 _GROUPED_AMOUNT = re.compile(r"[0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2}", re.ASCII)
@@ -84,6 +85,67 @@ def check_akahu_bound(text: str | None, *, end: bool) -> None:
     midnight = (instant + ONE_MS).astimezone(formatting.NZ_TZ)
     assert midnight.time() == time(), bound
     assert midnight.date() == (day + timedelta(days=1) if end else day), (text, end, bound)
+
+
+def check_nz_day(text: str) -> None:
+    """A day names itself, a timestamp its NZ day; anything else is ValueError."""
+    stripped = text.strip()
+    try:
+        day = formatting.nz_day(text)
+    except ValueError:
+        if _DATE_ONLY.fullmatch(stripped):
+            _assert_invalid_or_edge(stripped, margin=0)
+        else:
+            _assert_unparsable_or_edge(stripped)
+        return
+    if _DATE_ONLY.fullmatch(stripped):
+        assert day == date.fromisoformat(stripped), text
+    else:
+        instant = formatting.parse_iso_date(stripped)
+        assert day.isoformat() == formatting.local_date(instant), text
+
+
+def check_search_start(end_date: str | None) -> None:
+    """txn_search's default start is the NZ day 89 days before end_date's, or a clear refusal."""
+    try:
+        formatting.akahu_bound(end_date, end=True)
+    except ValueError:
+        return  # the tool refuses end_date before it gets here
+    stripped = (end_date or "").strip()
+    try:
+        start = transactions.default_search_start(end_date)
+    except ValueError as exc:
+        message = str(exc)
+        assert "out of range" in message, message
+        assert stripped, "a blank end_date (today) was refused"
+        if _DATE_ONLY.fullmatch(stripped):
+            _assert_invalid_or_edge(stripped, margin=transactions.SEARCH_DEFAULT_DAYS)
+        else:
+            _assert_unparsable_or_edge(stripped, margin=transactions.SEARCH_DEFAULT_DAYS)
+        return
+    last_day = formatting.nz_day(stripped) if stripped else formatting.nz_today()
+    first_day = last_day - timedelta(days=transactions.SEARCH_DEFAULT_DAYS - 1)
+    assert start == formatting.akahu_bound(first_day.isoformat(), end=False), end_date
+
+
+def _assert_invalid_or_edge(text: str, *, margin: int) -> None:
+    """Refusing a YYYY-MM-DD is right only if it is not a date or is near year 1."""
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        return
+    assert day < date.min + timedelta(days=margin), f"{text!r} refused"
+
+
+def _assert_unparsable_or_edge(text: str, *, margin: int = 0) -> None:
+    """Refusing a timestamp is right only if it does not parse or is near the ends of datetime."""
+    try:
+        naive = formatting.parse_iso_date(text).replace(tzinfo=None)
+    except ValueError:
+        return
+    near_start = naive.date() < date.min + timedelta(days=margin + 1)
+    near_end = naive.date() >= date.max - timedelta(days=1)
+    assert near_start or near_end, f"{text!r} refused"
 
 
 def _assert_unusable_day(text: str, *, end: bool) -> None:

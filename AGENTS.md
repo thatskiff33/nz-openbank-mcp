@@ -192,9 +192,10 @@ covers deployment.
   `AsyncMock` methods (see `_fake_client()` in `tests/test_accounts.py`).
 - `tests/test_consent_e2e.py` drives consent through a real `fastmcp.Client`
   on both protocol eras.
-- `tests/fuzz_atheris.py` fuzzes the date parsers, `format_money`, `shown`,
-  `describe_request` and the config validators with Atheris against the
-  invariants in `tests/fuzz_properties.py`. Atheris installs only on Linux
+- `tests/fuzz_atheris.py` fuzzes the date parsers, txn_search's default
+  window, `format_money`, `shown`, `describe_request` and the config
+  validators with Atheris against the invariants in
+  `tests/fuzz_properties.py`. Atheris installs only on Linux
   x86_64 with Python 3.14; `tests/test_fuzz_properties.py` runs the same
   invariants on fixed and seeded inputs everywhere. Add an invariant there
   when a fuzzed function's contract changes.

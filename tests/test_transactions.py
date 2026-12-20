@@ -228,6 +228,38 @@ async def test_search_transactions_by_description(
     assert result["transactions"][0]["id"] == "txn_002"
 
 
+@pytest.mark.parametrize(
+    "end_date",
+    [
+        "0001-01-01",
+        "0001-03-01",
+        "0001-03-31",
+        "9999-12-31T23:00:00-12:00",
+        "0001-01-01T00:00:00+14:00",
+    ],
+)
+async def test_search_transactions_refuses_a_window_before_year_one(
+    fake_env: None, patched_client: MagicMock, end_date: str
+) -> None:
+    # Without start_date the window is 90 NZ days ending on end_date. These
+    # overflowed with OverflowError, or named a derived date the caller never sent.
+    from nz_openbank_mcp.tools.transactions import search_transactions
+
+    with pytest.raises(ValueError, match=r"end_date .* is out of range"):
+        await search_transactions(query="x", end_date=end_date)
+    patched_client.iter_transactions.assert_not_called()
+
+
+async def test_search_transactions_window_may_start_on_the_second_day_of_year_one(
+    fake_env: None, patched_client: MagicMock
+) -> None:
+    from nz_openbank_mcp.tools.transactions import search_transactions
+
+    await search_transactions(query="x", end_date="0001-04-01")
+    start = patched_client.iter_transactions.call_args.kwargs["start"]
+    assert start.startswith("0001-01-01T"), start
+
+
 async def test_search_transactions_by_merchant(fake_env: None, patched_client: MagicMock) -> None:
     from nz_openbank_mcp.tools.transactions import search_transactions
 
