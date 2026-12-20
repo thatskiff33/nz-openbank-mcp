@@ -4,9 +4,13 @@ Notable changes per release. Full notes and downloads are on the
 [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
 Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.2.0 - 2026-12-21
 
 ### Upgrading
+
+Only HTTP deployments in OAuth mode need to act before upgrading. stdio
+installs (the plugins, the Desktop Extension and the npm launcher) and HTTP
+bearer mode need no change.
 
 - **Breaking: HTTP OAuth mode needs `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`.** It encrypts the OAuth state directory, which the JWT signing key used to do. Once the upgrade below is finished, a leaked signing key alone no longer decrypts the live state, and the two keys rotate independently. Backups of the state taken before the upgrade stay decryptable with the signing key. OAuth mode refuses to start without it. To upgrade and keep existing sessions:
   1. Generate a key with `openssl rand -base64 48`; it must differ from the signing key.
@@ -16,8 +20,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
   [Secrets operations](docs/secrets-operations.md) has the same steps. Bearer mode and stdio need no change.
 
+- **HTTP OAuth mode: refresh tokens are stricter.** This release needs FastMCP 4.2.9 or later, which brings upstream security fixes, including GHSA-78c8-3jhx-5mg7. A refresh token reused more than 60 seconds after it was rotated now ends the grant, so the client must sign in with Google again. Two refreshes at once from one client can now fail. Bearer mode and stdio are unaffected.
+
 ### Other changes
 
+- The minimum `fastmcp` is now 4.2.9 and the minimum `authlib` is now 1.9.11,
+  so plugin, Desktop Extension and `uvx` launches cannot use older releases
+  with known vulnerabilities.
+- Dependencies are updated, including FastMCP 4.2.9, authlib 1.9.11, httpx
+  0.29.0 and cryptography 51.0.1.
 - The server no longer serves FastMCP's `subscriptions/listen` method or
   advertises `listChanged` and `resources.subscribe` on the 2026-07-28
   protocol, so clients do not hold an idle stream open per connection. The
