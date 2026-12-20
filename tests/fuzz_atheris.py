@@ -35,6 +35,7 @@ URL_PREFIXES = (
     "http://localhost:",
     "http://[::1]",
     "https://example.com/",
+    "https://mcp.example.com:",
 )
 CURRENCIES = (None, "", "NZD", "USD")
 MAX_TEXT = 1200  # above MAX_SHOWN_CHARS, so refusals are reached
@@ -94,14 +95,19 @@ def _nz_day_and_search(fdp: atheris.FuzzedDataProvider) -> None:
 
 
 def _format_money(fdp: atheris.FuzzedDataProvider) -> None:
-    kind = fdp.ConsumeIntInRange(0, 2)
+    kind = fdp.ConsumeIntInRange(0, 4)
     amount: float | int | Decimal
     if kind == 0:
         amount = fdp.ConsumeRegularFloat()
     elif kind == 1:
         amount = fdp.ConsumeInt(16)
-    else:
+    elif kind == 2:
         amount = Decimal(fdp.ConsumeInt(16)).scaleb(fdp.ConsumeIntInRange(-12, 30))
+    else:
+        # Amounts in thousandths, as JSON floats or Decimals, so half cents
+        # (rounding) and values like 2.675 (binary floats) come up often.
+        thousandths = fdp.ConsumeIntInRange(-(10**12), 10**12)
+        amount = thousandths / 1000 if kind == 3 else Decimal(thousandths).scaleb(-3)
     currency = fdp.PickValueInList(list(CURRENCIES)) if fdp.ConsumeBool() else _text(fdp, 8)
     props.check_format_money(amount, currency)
 

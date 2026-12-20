@@ -17,7 +17,7 @@ import string
 import tempfile
 import unicodedata
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from fastmcp.exceptions import ToolError
@@ -41,6 +41,7 @@ ONE_MS = timedelta(milliseconds=1)
 
 # Valid values for the settings a property does not vary.
 SIGNING_KEY = string.ascii_letters + string.digits
+STATE_KEY = SIGNING_KEY[::-1]  # must differ from the signing key
 STATE_DIR = tempfile.gettempdir()
 
 
@@ -160,13 +161,15 @@ def _assert_unusable_day(text: str, *, end: bool) -> None:
 
 def check_format_money(amount: float | int | Decimal, currency: str | None) -> None:
     """Sign, prefix, grouping and two decimals are right, and the value is unchanged."""
-    exact = formatting.to_decimal(amount)
+    # Independent of formatting.to_decimal/to_cents: the shortest float repr,
+    # rounded half to even.
+    exact = Decimal(repr(amount)) if isinstance(amount, float) else Decimal(amount)
     try:
         out = formatting.format_money(amount, currency)
     except InvalidOperation:
         assert not exact.is_finite() or abs(exact) >= MONEY_LIMIT, amount
         return
-    cents = formatting.to_cents(amount)
+    cents = exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
     if currency is None:
         prefix = ""
     elif currency in {"", "NZD"}:
@@ -323,6 +326,7 @@ def _oauth_config(**overrides: str) -> config.McpOAuthConfig:
         "public_base_url": "https://mcp.example.com",
         "allowed_users": "user@example.com",
         "jwt_signing_key": SIGNING_KEY,
+        "state_encryption_key": STATE_KEY,
         "state_dir": STATE_DIR,
     } | overrides
     return config.McpOAuthConfig(**values)  # type: ignore[arg-type]

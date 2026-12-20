@@ -243,6 +243,7 @@ def test_session_days_invariants(days: str) -> None:
         ("https://mcp.example.com", "a@b.c", "", "http://example.com/cb"),
         ("https://mcp.example.com", "a@b.c", "", "http://[::1]:*/cb"),
         ("https://mcp.example.com:0", "a@b.c", "", "http://localhost:*"),
+        ("https://mcp.example.com:65536", "a@b.c", "", "http://localhost:*"),
     ],
 )
 def test_oauth_settings_invariants(base: str, users: str, domains: str, redirects: str) -> None:

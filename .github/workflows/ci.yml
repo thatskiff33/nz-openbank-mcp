@@ -193,8 +193,10 @@ jobs:
         run: uv run pytest --no-cov
 
   # Coverage-guided fuzzing of the parsers, consent-prompt quoting and config
-  # validators (tests/fuzz_atheris.py). Fixed seeds and a run count make runs
-  # repeatable; max_total_time caps the job if a runner is slow.
+  # validators (tests/fuzz_atheris.py). A fixed seed and run count keep runs
+  # close to repeatable, but libFuzzer's path can still vary, so a failure is a
+  # real invariant break that a rerun may not reproduce. The crashing input is
+  # uploaded. max_total_time caps the job if a runner is slow.
   fuzz:
     name: fuzz
     needs: changes
@@ -216,11 +218,22 @@ jobs:
       - run: uv sync --locked --extra dev
       - name: atheris, 300000 inputs from seed 1
         env:
-          PYTHONHASHSEED: "0" # with -seed, makes every run take the same inputs
+          PYTHONHASHSEED: "0" # with -seed, keeps runs on nearly the same inputs
         run: |
           uv run python -m tests.fuzz_atheris -seed=1 -runs=300000 -max_len=4096 \
             -len_control=0 -timeout=10 -max_total_time=300 -print_final_stats=1 \
             -artifact_prefix="$RUNNER_TEMP/"
+      - name: upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failure
+          path: |
+            ${{ runner.temp }}/crash-*
+            ${{ runner.temp }}/timeout-*
+            ${{ runner.temp }}/oom-*
+          if-no-files-found: ignore
+          retention-days: 7
 
   audit:
     name: audit
