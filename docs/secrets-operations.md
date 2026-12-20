@@ -259,7 +259,7 @@ move is finished if such copies could have left your control.
 
 If the signing key has been exposed, do not carry it over as the previous key.
 Set only `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`, follow "Rotate OAuth state
-encryption key after exposure" below from step 4, then rotate the signing key
+encryption key after exposure" below from step 2, then rotate the signing key
 (above).
 
 ## Rotate OAuth State Encryption Key

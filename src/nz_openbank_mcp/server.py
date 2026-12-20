@@ -133,7 +133,8 @@ def _rotate_state(storage: DurableOAuthStorage, rotating: bool) -> None:
             " If NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS should decrypt them, check "
             "its value before removing it."
             if rotating
-            else "",
+            else " When upgrading from a release before NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY, "
+            "set NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS to the signing key and restart.",
         )
     if rotation.unencrypted:
         logger.warning(

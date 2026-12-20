@@ -509,6 +509,8 @@ async def test_rotation_reads_only_files_the_store_reads(tmp_path: Path) -> None
     (root / "S_nested" / "deeper").mkdir(parents=True)
     (root / "S_nested" / "deeper" / "entry.json").write_bytes(original)
     (root / "stray.json").write_bytes(original)
+    # A temp file left by an interrupted write, holding an old-key entry.
+    (root / "S_links" / "leftover.tmp").write_bytes(original)
 
     rotation = _rotate(tmp_path / "state", [NEW_STATE_KEY, STATE_KEY])
 
@@ -517,6 +519,7 @@ async def test_rotation_reads_only_files_the_store_reads(tmp_path: Path) -> None
     assert target.read_bytes() == original
     assert (root / "S_nested" / "deeper" / "entry.json").read_bytes() == original
     assert (root / "stray.json").read_bytes() == original
+    assert (root / "S_links" / "leftover.tmp").read_bytes() == original
 
 
 @pytest.mark.skipif(os.name != "posix", reason="directory fsync is POSIX-only")
@@ -570,6 +573,7 @@ def test_wrong_previous_key_is_not_reported_as_done(
     assert "can now be removed" not in caplog.text
     assert "1 entries in NZ_OPENBANK_MCP_STATE_DIR could not be decrypted" in caplog.text
     assert "check its value before removing it" in caplog.text
+    assert "When upgrading from a release before" not in caplog.text
     assert "1 entries in NZ_OPENBANK_MCP_STATE_DIR are not encrypted" in caplog.text
 
 
@@ -596,6 +600,11 @@ def test_undecryptable_entries_warn_without_a_previous_key(
     )
     assert "re-encrypted" not in caplog.text
     assert "check its value" not in caplog.text
+    assert (
+        "When upgrading from a release before NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY, set "
+        "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS to the signing key and restart."
+        in caplog.text
+    )
 
 
 def test_single_state_key_startup_logs_nothing(
