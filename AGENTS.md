@@ -106,11 +106,13 @@ which applies, in order:
    `ctx.elicit()`. On 2026-07-28 the tool returns an `InputRequiredResult`
    with a single-use nonce in `request_state` and runs when the client
    retries with an accept and that nonce. The nonce is bound to the prompt
-   text and to the caller (OAuth client and user); a retry that renders different
-   text is asked again. Each caller holds at most `_PENDING_PER_CALLER`
-   pending nonces, evicting its own oldest first. Mid-call value
-   prompts (`elicit_value`) do not work on 2026-07-28; take values as
-   arguments. Decline or cancel raises `ElicitationDeclinedError`.
+   text and to the caller; a retry that renders different text is asked
+   again. The caller is the signed-in Google account in OAuth mode; everyone
+   holding the bearer token is one caller in bearer mode; one caller on
+   stdio. Each caller holds at most `_PENDING_PER_CALLER` pending nonces,
+   evicting its own oldest first. Mid-call value prompts (`elicit_value`)
+   do not work on 2026-07-28; take values as arguments. Decline or cancel
+   raises `ElicitationDeclinedError`.
 4. `automatable=True` plus `AKAHU_AUTOMATION_BYPASS=true` skips step 3 and
    logs at INFO. Config validation rejects the bypass while read-only is on.
 

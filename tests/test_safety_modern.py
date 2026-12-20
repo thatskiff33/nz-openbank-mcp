@@ -162,6 +162,34 @@ async def test_nonce_is_bound_to_the_caller(monkeypatch: pytest.MonkeyPatch) -> 
     assert await safety.confirm_write(_ctx(state, accept), "x") is None
 
 
+def _google_sign_in(monkeypatch: pytest.MonkeyPatch, sub: str, email: str) -> None:
+    # Shaped like fastmcp's GoogleTokenVerifier result: client_id and subject
+    # are both the account's sub, whatever OAuth client the host registered.
+    token = AccessToken(
+        token="t", client_id=sub, subject=sub, scopes=[], claims={"sub": sub, "email": email}
+    )
+    monkeypatch.setattr(safety, "get_access_token", lambda: token)
+
+
+async def test_google_accounts_are_separate_callers(monkeypatch: pytest.MonkeyPatch) -> None:
+    accept = {"consent": ElicitResult(action="accept", content={})}
+    _google_sign_in(monkeypatch, "100000000000000000001", "alice@example.test")
+    alice_state = await _ask()
+    assert safety._PENDING[alice_state.removeprefix("consent:")].caller == (
+        "100000000000000000001\x00100000000000000000001"
+    )
+
+    _google_sign_in(monkeypatch, "100000000000000000002", "bob@example.test")
+    for _ in range(safety._PENDING_PER_CALLER * 2):
+        await _ask()
+    assert isinstance(
+        await safety.confirm_write(_ctx(alice_state, accept), "x"), InputRequiredResult
+    )
+
+    _google_sign_in(monkeypatch, "100000000000000000001", "alice@example.test")
+    assert await safety.confirm_write(_ctx(alice_state, accept), "x") is None
+
+
 async def test_elicit_value_refuses_on_modern_protocol() -> None:
     with pytest.raises(ToolError, match="pass it as a tool argument"):
         await safety.elicit_value(_ctx(), "Provide the id:", str)

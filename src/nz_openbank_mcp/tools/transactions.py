@@ -289,6 +289,7 @@ async def _complete_issue(ctx: Any, kw: dict[str, Any]) -> None:
             f"List the affected field names for {issue_type} (e.g. merchant, category):",
             list[str],
         )
+        check_list_length("fields", fields)
         if not fields:
             raise ElicitationDeclinedError("User provided no fields.")
         kw["fields"] = fields

@@ -78,6 +78,18 @@ async def test_verify_name_refuses_too_many_initials_before_asking(
     patched_client.verify_name.assert_not_awaited()
 
 
+async def test_check_name_args_refuses_too_many_initials() -> None:
+    from fastmcp.exceptions import ToolError
+
+    from nz_openbank_mcp.safety import MAX_SHOWN_ITEMS
+    from nz_openbank_mcp.tools.identity import _check_name_args
+
+    with pytest.raises(ToolError, match=f"initials has {MAX_SHOWN_ITEMS + 1} items"):
+        await _check_name_args(
+            None, {"family_name": "Person", "initials": ["J"] * (MAX_SHOWN_ITEMS + 1)}
+        )
+
+
 async def test_verify_name_global_accept(
     writable_env: None, ctx_factory: Callable[..., MagicMock], patched_client: MagicMock
 ) -> None:

@@ -9,10 +9,13 @@ import httpx
 import pytest
 import respx
 from fastmcp import Client
+from fastmcp.client.auth import BearerAuth
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.exceptions import ToolError
+from fastmcp.utilities.tests import run_server_async
+from pydantic import SecretStr
 
-from nz_openbank_mcp import deps
+from nz_openbank_mcp import deps, safety
 
 MODES = [("legacy", "2025-11-25"), ("auto", "2026-07-28")]
 
@@ -50,6 +53,40 @@ async def test_accept_runs_write(
         'Confirm: Refresh data for one account. Rate-limited by your bank.\n- account: "acc_1"'
     ]
     assert result.structured_content is not None
+
+
+@pytest.mark.parametrize(("mode", "version"), MODES)
+async def test_accept_runs_write_over_bearer_http(
+    writable_env: None, respx_mock: respx.MockRouter, mode: str, version: str
+) -> None:
+    """The caller binding works with a real access token on the HTTP path."""
+    from nz_openbank_mcp.http_auth import StaticBearerAuthProvider
+    from nz_openbank_mcp.server import build_server
+
+    bearer = "test_bearer_" + "0" * 32
+    respx_mock.route(host="127.0.0.1").pass_through()
+    route = respx_mock.post("/refresh/acc_1").mock(
+        return_value=httpx.Response(200, json={"success": True})
+    )
+    safety._PENDING.clear()
+    prompts: list[str] = []
+    server = build_server(auth=StaticBearerAuthProvider(SecretStr(bearer)))
+    async with (
+        run_server_async(server) as url,
+        Client(
+            url,
+            auth=BearerAuth(bearer),
+            elicitation_handler=_handler("accept", prompts),
+            mode=mode,
+        ) as c,
+    ):
+        assert c.protocol_version == version
+        result = await c.call_tool("acct_refresh_account", {"account_id": "acc_1"})
+
+    assert route.call_count == 1
+    assert len(prompts) == 1
+    assert result.structured_content is not None
+    assert safety._PENDING == {}
 
 
 @pytest.mark.parametrize(("mode", "version"), MODES)

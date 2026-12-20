@@ -19,9 +19,10 @@ accept answer and the single-use nonce issued for that ask. The SDK seals
 request_state and binds it to the tool name and arguments, so a nonce cannot
 be forged or replayed against a different call. The nonce is also tied to the
 exact prompt text, so a retry that would send anything other than what the
-user approved is asked again. Pending nonces are held per caller (the access
-token's OAuth client and user on HTTP, one shared caller on stdio), so one
-caller asking repeatedly evicts only its own unanswered confirmations.
+user approved is asked again. Pending nonces are held per caller, so one
+caller asking repeatedly evicts only its own unanswered confirmations. The
+caller is the signed-in Google account in OAuth mode; everyone holding the
+bearer token is one caller in bearer mode; one caller on stdio.
 
 `bypass_eligible_tools()` returns the exposed names (`<namespace>_<function>`)
 of tools registered with automatable=True.
@@ -189,9 +190,12 @@ def _caller() -> str:
     """Stable identity of the caller across the rounds of one confirmation.
 
     The MCP session id cannot serve: on 2026-07-28 every request gets a new
-    one. Over HTTP the access token names the OAuth client and, in OAuth mode,
-    the signed-in user (a client id alone can be shared by every user of one
-    hosted client). Stdio has no token and a single local caller.
+    one. The caller is the signed-in Google account in OAuth mode; everyone
+    holding the bearer token is one caller in bearer mode; one caller on stdio.
+    In OAuth mode the token reaching the tool is the one Google's verifier
+    returns, which sets both client_id and subject to the account's `sub`, so
+    the OAuth client the host registered plays no part. In bearer mode the
+    token carries a fixed client id and no subject. Stdio has no token.
     """
     token = get_access_token()
     if token is None:
