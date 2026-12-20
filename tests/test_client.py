@@ -10,7 +10,7 @@ import pytest
 import respx
 
 from nz_openbank_mcp.client import AkahuHTTPError
-from tests.conftest import load_fixture
+from tests.conftest import PRESENT_TOKEN_SENTINEL, assert_no_secret_slice, load_fixture
 
 # ----- auth + headers -----
 
@@ -23,16 +23,28 @@ async def test_includes_dual_auth_headers(akahu_client: Any, respx_mock: respx.M
     assert call.request.headers["X-Akahu-Id"] == "app_token_test"
 
 
+@pytest.mark.parametrize(
+    ("missing", "present"),
+    [("AKAHU_APP_TOKEN", "AKAHU_USER_TOKEN"), ("AKAHU_USER_TOKEN", "AKAHU_APP_TOKEN")],
+)
 def test_missing_credentials_refuses_client_init(
-    monkeypatch: pytest.MonkeyPatch, fake_env: None
+    monkeypatch: pytest.MonkeyPatch, fake_env: None, missing: str, present: str
 ) -> None:
     from nz_openbank_mcp.client import AkahuClient
     from nz_openbank_mcp.config import AkahuConfig
     from nz_openbank_mcp.safety import MissingCredentialsError
 
-    monkeypatch.setenv("AKAHU_USER_TOKEN", "")
-    with pytest.raises(MissingCredentialsError):
+    monkeypatch.setenv(missing, "")
+    monkeypatch.setenv(present, PRESENT_TOKEN_SENTINEL)
+    # The message must say where tokens go, since the user sees it in their host.
+    with pytest.raises(
+        MissingCredentialsError, match=r"plugin settings.*extension settings"
+    ) as excinfo:
         AkahuClient(AkahuConfig())
+    message = str(excinfo.value)
+    assert message.startswith(f"{missing} is not set, so the Akahu API cannot be called.")
+    assert present not in message.split(".", maxsplit=1)[0]
+    assert_no_secret_slice(PRESENT_TOKEN_SENTINEL, message)
 
 
 def test_path_segment_rejects_empty_value(fake_env: None) -> None:
