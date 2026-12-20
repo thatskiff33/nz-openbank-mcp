@@ -28,7 +28,8 @@ uvx --from actionlint-py==1.7.12.25 actionlint && uvx zizmor==1.31.1 --offline .
 ```
 
 Other useful commands: `uv run nz-openbank-mcp` (stdio server from the
-checkout), `FASTMCP_ENV_FILE=/dev/null uv run fastmcp dev
+checkout), `FASTMCP_ENV_FILE=/dev/null
+FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=false uv run fastmcp dev
 src/nz_openbank_mcp/server.py` (inspector), `uv build`.
 
 On Windows, run `uv run pytest --no-cov` (POSIX-only lines cannot run there;

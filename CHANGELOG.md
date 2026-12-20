@@ -18,6 +18,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Other changes
 
+- The server no longer serves FastMCP's `subscriptions/listen` method or
+  advertises `listChanged` and `resources.subscribe` on the 2026-07-28
+  protocol, so clients do not hold an idle stream open per connection. The
+  tool list never changes. An operator can turn it back on by setting
+  `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=true` as an environment variable
+  (FastMCP 4.2.5 or later); a `FASTMCP_ENV_FILE` entry is ignored.
 - `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` rotates the state encryption key without signing anyone out: at startup the server re-encrypts every stored entry that key decrypts with the current key. Each OAuth startup also warns with the number of stored entries that no configured key decrypts.
 - HTTP OAuth mode: connector sessions (Claude, ChatGPT and other connectors
   signed in with Google) now last 30 days from sign-in by default, plus at
