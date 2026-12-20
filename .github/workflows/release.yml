@@ -342,6 +342,7 @@ jobs:
           name: signatures
           path: signatures/
           if-no-files-found: error
+          retention-days: 7
 
   github-release:
     name: publish the GitHub Release with wheel, sdist, .mcpb and signatures
@@ -375,6 +376,12 @@ jobs:
           name: signatures
           path: signatures/
 
+      - name: download release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: .
+
       # Attach exactly the files the sign job signed, byte for byte: every line
       # must be one SHA-256 and one plain file name, and the files on disk must
       # be exactly the files listed.
@@ -400,12 +407,6 @@ jobs:
             test -f "signatures/$(basename -- "$file").sigstore.json"
           done
           test -f "signatures/nz-openbank-mcp-${GITHUB_REF_NAME#v}.intoto.jsonl"
-
-      - name: download release notes
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: notes
-          path: .
 
       - name: create draft, attach assets, publish
         env:

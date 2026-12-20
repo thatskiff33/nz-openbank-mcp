@@ -470,34 +470,157 @@ def test_release_node_pin_must_be_exact(checkout: Path) -> None:
     assert "NPM_NODE_VERSION must pin an exact Node version" in result.stderr
 
 
-@pytest.mark.parametrize(
-    ("old", "new", "message"),
-    [
-        ('COSIGN_VERSION: "3.1.6"', 'COSIGN_VERSION: "latest"', "COSIGN_VERSION must pin"),
-        ("COSIGN_SHA256: 318a99ade", "COSIGN_SHA256: X18a99ade", "COSIGN_SHA256 must pin"),
-        (
-            'dist/* signatures/* --repo "$GITHUB_REPOSITORY"',
-            'dist/* --repo "$GITHUB_REPOSITORY"',
-            "dist/* signatures/*",
-        ),
-        (
-            '$RUNNER_TEMP/cosign" | sha256sum',
-            '$RUNNER_TEMP/cosign" | cat',
-            "sha256sum --check --strict",
-        ),
-        (
-            'cosign verify-blob --bundle "signatures/',
-            'echo --bundle "signatures/',
-            "cosign verify-blob",
-        ),
-    ],
-)
+# Each case breaks release.yml in one place; the old text must occur exactly once.
+RELEASE_SIGNING_FAULTS = [
+    pytest.param(
+        'COSIGN_VERSION: "3.1.6"',
+        'COSIGN_VERSION: "latest"',
+        "COSIGN_VERSION must pin",
+        id="cosign-version",
+    ),
+    pytest.param(
+        "COSIGN_SHA256: 318a99ade",
+        "COSIGN_SHA256: X18a99ade",
+        "COSIGN_SHA256 must pin",
+        id="cosign-sha",
+    ),
+    pytest.param(
+        '$RUNNER_TEMP/cosign" | sha256sum',
+        '$RUNNER_TEMP/cosign" | cat',
+        "sha256sum --check --strict",
+        id="cosign-check-removed",
+    ),
+    pytest.param(
+        'cosign" | sha256sum --check --strict\n',
+        'cosign" | sha256sum --check --strict || true\n',
+        "sign must contain 'echo \"$COSIGN_SHA256",
+        id="cosign-check-or-true",
+    ),
+    pytest.param(
+        "cosign sign-blob --yes", "echo sign-blob --yes", "cosign sign-blob", id="sign-blob"
+    ),
+    pytest.param(
+        'cosign verify-blob --bundle "signatures/',
+        'echo --bundle "signatures/',
+        "cosign verify-blob",
+        id="verify-blob",
+    ),
+    pytest.param(
+        "CERT_ISSUER: https://token.actions.githubusercontent.com\n",
+        "CERT_ISSUER: https://example.invalid\n",
+        "sign must contain 'CERT_ISSUER:",
+        id="cert-issuer",
+    ),
+    pytest.param(
+        "release.yml@${{ github.ref }}\n",
+        "release.yml@refs/heads/main\n",
+        "sign must contain 'CERT_IDENTITY:",
+        id="cert-identity",
+    ),
+    pytest.param(
+        '--certificate-identity "$CERT_IDENTITY"',
+        '--certificate-identity-regexp ".*"',
+        "sign must contain '--certificate-oidc-issuer",
+        id="identity-flag",
+    ),
+    pytest.param(
+        "subject-path: dist/*\n",
+        "subject-path: dist/*.mcpb\n",
+        "subject-path: dist/*",
+        id="attest-subjects",
+    ),
+    pytest.param(
+        "      id-token: write # OIDC token for PyPI Trusted Publishing\n",
+        "      id-token: write # OIDC token for PyPI Trusted Publishing\n      contents: write\n",
+        "job publish must not hold both id-token: write and contents: write",
+        id="oidc-and-write",
+    ),
+    pytest.param(
+        "      contents: read\n      id-token: write # keyless",
+        "      contents: write\n      id-token: write # keyless",
+        "sign must not have contents: write",
+        id="sign-contents-write",
+    ),
+    pytest.param(
+        "    needs: [build, build-mcpb, publish, publish-npm]\n    if: inputs.publish\n",
+        "    needs: [build, build-mcpb, publish, publish-npm]\n",
+        "sign must run only with if: inputs.publish",
+        id="sign-if-removed",
+    ),
+    pytest.param(
+        "    needs: [build, build-mcpb, publish, publish-npm]\n    if: inputs.publish\n",
+        "    needs: [build, build-mcpb, publish, publish-npm]\n    if: always()\n",
+        "sign must not run on the condition 'if: always()'",
+        id="sign-if-always",
+    ),
+    pytest.param(
+        "      contents: write # create the Release and attach its assets\n",
+        "      contents: write # create the Release and attach its assets\n      id-token: write\n",
+        "github-release must not have the id-token permission",
+        id="release-id-token",
+    ),
+    pytest.param(
+        "      contents: write # create the Release and attach its assets\n",
+        "      contents: write # create the Release and attach its assets\n"
+        "      attestations: write\n",
+        "github-release must not have the attestations permission",
+        id="release-attestations",
+    ),
+    pytest.param(
+        "    permissions:\n      contents: write # create the Release and attach its assets\n",
+        "    permissions: write-all\n",
+        "github-release must not use write-all",
+        id="release-write-all",
+    ),
+    pytest.param(
+        "needs: [build, build-mcpb, publish, publish-npm, sign]",
+        "needs: [build, build-mcpb, publish, publish-npm]",
+        "github-release must need sign",
+        id="release-needs-sign",
+    ),
+    pytest.param(
+        "      - name: sign every release file\n",
+        "      - name: sign every release file\n        continue-on-error: true\n",
+        "sign must not use continue-on-error",
+        id="sign-continue-on-error",
+    ),
+    pytest.param(
+        "      - name: release files match the sign job's manifest\n",
+        "      - name: release files match the sign job's manifest\n        if: false\n",
+        "github-release must not run on the condition 'if: false'",
+        id="manifest-if-false",
+    ),
+    pytest.param(
+        "MANIFEST: ${{ needs.sign.outputs.manifest }}",
+        "MANIFEST: ${{ needs.build.outputs.manifest }}",
+        "github-release must contain 'MANIFEST:",
+        id="manifest-source",
+    ),
+    pytest.param(
+        'sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"',
+        'sha256sum --check "$RUNNER_TEMP/manifest.sha256"',
+        "manifest.sha256",
+        id="manifest-not-strict",
+    ),
+    pytest.param(
+        'dist/* signatures/* --repo "$GITHUB_REPOSITORY"',
+        'dist/* --repo "$GITHUB_REPOSITORY"',
+        "dist/* signatures/*",
+        id="signatures-not-attached",
+    ),
+    pytest.param(
+        "--verify-tag --draft", "--verify-tag", "--verify-tag --draft", id="draft-dropped"
+    ),
+]
+
+
+@pytest.mark.parametrize(("old", "new", "message"), RELEASE_SIGNING_FAULTS)
 def test_release_must_sign_every_attached_file(
     checkout: Path, old: str, new: str, message: str
 ) -> None:
     path = checkout / ".github/workflows/release.yml"
     text = path.read_text(encoding="utf-8")
-    assert old in text
+    assert text.count(old) == 1
     path.write_text(text.replace(old, new), encoding="utf-8")
     result = _check(checkout)
     assert result.returncode == 1

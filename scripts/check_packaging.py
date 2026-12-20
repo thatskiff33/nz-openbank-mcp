@@ -452,23 +452,92 @@ def check_npm_node_pin() -> None:
         fail(f".github/workflows/ci.yml: the npm publish dry run must use Node {pin[1]}")
 
 
+def workflow_jobs(text: str) -> dict[str, str]:
+    """Split a workflow into its jobs' text, keyed by job id (two-space keys under jobs:)."""
+    body = text.split("\njobs:\n", 1)[-1]
+    jobs: dict[str, str] = {}
+    name = ""
+    for line in body.splitlines(keepends=True):
+        key = re.match(r"  ([A-Za-z0-9_-]+):\s*$", line)
+        if key:
+            name = key[1]
+            jobs[name] = ""
+        elif name:
+            jobs[name] += line
+    return jobs
+
+
+# Conditions that would let a signing or release step be skipped or its failure ignored.
+SKIP_CONDITION = re.compile(r"^\s*(?:-\s+)?if:.*\b(?:always|failure|cancelled|false)\b.*$", re.M)
+
+SIGN_NEEDLES = (
+    'echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum --check --strict\n',
+    "CERT_ISSUER: https://token.actions.githubusercontent.com\n",
+    "CERT_IDENTITY: https://github.com/thatskiff33/nz-openbank-mcp/.github/workflows/"
+    "release.yml@${{ github.ref }}\n",
+    'cosign sign-blob --yes --bundle "signatures/$name.sigstore.json" "$file"\n',
+    'cosign verify-blob --bundle "signatures/$name.sigstore.json" \\\n',
+    '--certificate-oidc-issuer "$CERT_ISSUER" --certificate-identity "$CERT_IDENTITY" "$file"\n',
+    "subject-path: dist/*\n",
+)
+
+RELEASE_NEEDLES = (
+    "MANIFEST: ${{ needs.sign.outputs.manifest }}\n",
+    'sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"\n',
+    'gh release create "$GITHUB_REF_NAME" dist/* signatures/*',
+    "--verify-tag --draft",
+)
+
+
 def check_release_signing() -> None:
-    """The release signs and attests every file it attaches, with a pinned cosign."""
+    """The release signs and attests every file it attaches, with a pinned cosign.
+
+    The job holding the OIDC token never holds repository write access, and
+    neither the signing nor the release job can skip a step or ignore a failure.
+    """
     rel = ".github/workflows/release.yml"
     release = (ROOT / rel).read_text(encoding="utf-8")
     if not re.search(r'COSIGN_VERSION: "[0-9]+\.[0-9]+\.[0-9]+"', release):
         fail(f"{rel}: COSIGN_VERSION must pin an exact cosign version")
     if not re.search(r"COSIGN_SHA256: [0-9a-f]{64}\n", release):
         fail(f"{rel}: COSIGN_SHA256 must pin the cosign binary's SHA-256")
-    for needle in (
-        'echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum --check --strict',
-        'cosign sign-blob --yes --bundle "signatures/$name.sigstore.json" "$file"',
-        'cosign verify-blob --bundle "signatures/$name.sigstore.json"',
-        "subject-path: dist/*\n",
-        'gh release create "$GITHUB_REF_NAME" dist/* signatures/*',
+
+    jobs = workflow_jobs(release)
+    for name, block in jobs.items():
+        if re.search(r"^\s+id-token:\s*write\b", block, re.M) and re.search(
+            r"^\s+contents:\s*write\b", block, re.M
+        ):
+            fail(f"{rel}: job {name} must not hold both id-token: write and contents: write")
+    sign = jobs.get("sign")
+    github_release = jobs.get("github-release")
+    if sign is None or github_release is None:
+        fail(f"{rel}: must have a sign job and a github-release job")
+        return
+
+    if re.search(r"^\s+contents:\s*write\b", sign, re.M):
+        fail(f"{rel}: sign must not have contents: write")
+    if not re.search(r"^    if: inputs\.publish\s*$", sign, re.M):
+        fail(f"{rel}: sign must run only with if: inputs.publish")
+    for perm in ("id-token", "attestations"):
+        if re.search(rf"^\s+{perm}:", github_release, re.M):
+            fail(f"{rel}: github-release must not have the {perm} permission")
+    needs = re.search(r"^    needs:\s*\[([^\]]*)\]", github_release, re.M)
+    if not needs or "sign" not in [n.strip() for n in needs[1].split(",")]:
+        fail(f"{rel}: github-release must need sign")
+
+    for name, block, needles in (
+        ("sign", sign, SIGN_NEEDLES),
+        ("github-release", github_release, RELEASE_NEEDLES),
     ):
-        if needle not in release:
-            fail(f"{rel}: must contain {needle!r}")
+        if "write-all" in block:
+            fail(f"{rel}: {name} must not use write-all")
+        if "continue-on-error" in block:
+            fail(f"{rel}: {name} must not use continue-on-error")
+        for condition in SKIP_CONDITION.findall(block):
+            fail(f"{rel}: {name} must not run on the condition {condition.strip()!r}")
+        for needle in needles:
+            if needle not in block:
+                fail(f"{rel}: {name} must contain {needle!r}")
 
 
 def check_claude_marketplace() -> None:
