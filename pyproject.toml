@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nz-openbank-mcp"
-version = "0.1.8"
+version = "0.2.0"
 description = "Unofficial MCP server for the Akahu open-finance API (New Zealand). Personal Apps, read-by-default, write-with-consent."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -22,7 +22,7 @@ classifiers = [
     "Topic :: Office/Business :: Financial",
 ]
 dependencies = [
-    "fastmcp>=4.1.4,<5",
+    "fastmcp>=4.2.9,<5",
     "mcp>=2.3.0,<3",
     "mcp-types>=2.3.0,<3",
     "httpx>=0.28.1,<1",
@@ -38,7 +38,7 @@ dependencies = [
     # sse-starlette 3.4.6 fails on import on Windows.
     "sse-starlette!=3.4.6",
     "anyio>=4.14.2",
-    "authlib>=1.9.1",
+    "authlib>=1.9.11",
     "certifi>=2026.10.18",
     "cryptography>=50.0.0",
     "dnspython>=2.9.2",
