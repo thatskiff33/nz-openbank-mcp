@@ -35,7 +35,10 @@ boundaries, mitigations and residual risks in detail.
   unless `AKAHU_ALLOW_CUSTOM_BASE_URL=true` is set in the process environment.
   The server never reads a `.env` file from the working directory.
 - **Local by default.** The stdio server (plugin and Desktop Extension) has no
-  network listener. Tokens come from the host's keychain-backed settings.
+  network listener. In Claude Code and the Desktop Extension, tokens come from
+  the host's keychain-backed settings, and Cursor keeps them in its plugin
+  settings. Codex, Grok Build and a plain `uvx` run read them from the
+  environment the server starts in.
 - **HTTP mode** is opt-in and requires authentication:
   - `bearer`: a static token of at least 32 characters, compared in constant time.
   - `oauth`: the server is the OAuth authorization server with Google as the
