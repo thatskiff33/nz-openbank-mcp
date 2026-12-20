@@ -207,6 +207,15 @@ Official Google references:
 - https://support.google.com/cloud/answer/13461325
 - https://support.google.com/cloud/answer/15549945
 
+Before installing the service, create the service user, install a checkout
+into `/opt/nz-openbank-mcp` (the unit runs
+`/opt/nz-openbank-mcp/.venv/bin/nz-openbank-mcp-http`) and install
+`/etc/nz-openbank-mcp/nz-openbank.env`, as described in
+[`deploy/linux-systemd/README.md`](../deploy/linux-systemd/README.md#install-commands).
+The tunnel-client and tunnel service steps there are not needed for HTTPS.
+Install `/etc/nz-openbank-mcp/nz-openbank-http.env` as in
+[Public HTTPS Service](../deploy/linux-systemd/README.md#public-https-service).
+
 ## Systemd Service
 
 Run these privileged commands as the operator from a checked-out copy of this
