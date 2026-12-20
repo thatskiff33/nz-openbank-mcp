@@ -320,7 +320,7 @@ app's plan.
 
 Akahu limits refreshes: `acct_refresh_all_accounts` and `acct_refresh_account`
 may skip an account refreshed within Akahu's rest period (1 hour for a
-Personal App).
+free Personal App).
 
 Pending transactions have no id, can change before they settle, and are
 marked `"pending": true`.

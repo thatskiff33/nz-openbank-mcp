@@ -154,6 +154,18 @@ async def test_descriptions_name_only_exposed_tools(fake_env: None) -> None:
     assert not wrong
 
 
+async def test_transaction_descriptions_state_date_behaviour(fake_env: None) -> None:
+    """Without dates Akahu returns all history in no set order, so the model must hear it."""
+    from nz_openbank_mcp.server import build_server
+
+    tools = {t.name: t for t in await build_server().list_tools()}
+    get_text = tools["txn_get_transactions"].description or ""
+    assert "all available history" in get_text
+    assert "start_date" in get_text
+    search_start = tools["txn_search_transactions"].parameters["properties"]["start_date"]
+    assert "exclusive lower bound" in " ".join(_schema_text(search_start))
+
+
 async def test_http_server_exposes_all_14_tools_with_auth(fake_env: None) -> None:
     from nz_openbank_mcp.config import McpHttpConfig
     from nz_openbank_mcp.http_auth import StaticBearerAuthProvider

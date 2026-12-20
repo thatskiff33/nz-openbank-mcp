@@ -137,10 +137,10 @@ async def get_transactions(
 
     Without start_date and end_date, Akahu searches all available history (up
     to 2 years for a Personal App, less if the bank keeps less). Akahu does not
-    document the order it returns transactions in, so when limit_reached is
-    true the items are not reliably the newest or the oldest: pass start_date
-    (for example 30 days back) for recent activity. Returns {"transactions":
-    [...], "truncated": bool, "limit_reached": bool}
+    document the order it returns transactions in, so when limit_reached or
+    truncated is true the items are not reliably the newest or the oldest:
+    pass start_date (for example 30 days back) for recent activity. Returns
+    {"transactions": [...], "truncated": bool, "limit_reached": bool}
     where each entry has id, account_id, date (YYYY-MM-DD, NZ calendar day),
     description, amount (formatted in the account's currency, e.g. "-$12.50"
     or "-USD 9.99"), amount_raw (number rounded to cents; negative = debit),

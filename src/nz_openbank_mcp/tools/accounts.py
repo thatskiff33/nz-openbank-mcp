@@ -136,7 +136,7 @@ async def get_account_balance(account_id: str) -> dict[str, Any]:
 )
 @require_write_consent(
     "Refresh data for all your connected accounts. Akahu may skip an account refreshed "
-    "within its rest period (1 hour for a Personal App).",
+    "within its rest period (1 hour for a free Personal App).",
     namespace=NAMESPACE,
     automatable=True,
 )
@@ -144,9 +144,9 @@ async def refresh_all_accounts(*, ctx: Context) -> dict[str, Any]:
     """Trigger Akahu to fetch fresh data for every connected account.
 
     Akahu limits refreshes: it may skip an account refreshed within its
-    rest period (1 hour for a Personal App), so calling again soon after does
-    not force new data. Use before a query that needs the freshest balance or
-    transaction data.
+    rest period (1 hour for a free Personal App), so calling again soon after
+    does not force new data. Use before a query that needs the freshest
+    balance or transaction data.
     Requires write consent unless AKAHU_AUTOMATION_BYPASS=true. Returns
     {"success": bool, "message": str | None}.
     """
@@ -165,7 +165,7 @@ async def _check_account_id(_ctx: Any, kw: dict[str, Any]) -> None:
 @require_write_consent(
     lambda kw: describe_request(
         "Refresh data for one account. Akahu may skip it if it was refreshed "
-        "within its rest period (1 hour for a Personal App).",
+        "within its rest period (1 hour for a free Personal App).",
         [("account", kw.get("account_id"))],
     ),
     namespace=NAMESPACE,
@@ -176,8 +176,8 @@ async def refresh_account(*, ctx: Context, account_id: str) -> dict[str, Any]:
     """Trigger Akahu to fetch fresh data for one specific account.
 
     Akahu limits refreshes: it may skip the account if it was refreshed
-    within its rest period (1 hour for a Personal App), so calling again soon
-    after does not force new data. Use when you only need to refresh one
+    within its rest period (1 hour for a free Personal App), so calling again
+    soon after does not force new data. Use when you only need to refresh one
     account (e.g. checking before a payday lookup). Requires write consent
     unless AKAHU_AUTOMATION_BYPASS=true.
 
