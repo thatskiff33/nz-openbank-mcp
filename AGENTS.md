@@ -169,8 +169,11 @@ The HTTP entrypoint adds two settings classes, read only by `http_main`:
 - `McpOAuthConfig` (oauth mode): `NZ_OPENBANK_MCP_GOOGLE_CLIENT_ID` and
   `_SECRET`, `NZ_OPENBANK_MCP_PUBLIC_BASE_URL`, the sign-in allowlist
   `NZ_OPENBANK_MCP_ALLOWED_USERS` and `_ALLOWED_DOMAINS` (Google-verified
-  email, hosted-domain checked), `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`,
-  `NZ_OPENBANK_MCP_STATE_DIR` (durable client and token storage),
+  email, hosted-domain checked), `NZ_OPENBANK_MCP_JWT_SIGNING_KEY` (signs
+  issued tokens), `NZ_OPENBANK_MCP_STATE_DIR` (durable client and token
+  storage), `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` (required; encrypts that
+  storage), `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` (for rotation:
+  startup re-encrypts every entry it decrypts with the current key),
   `NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS` (replaces the default redirect URI
   list), and `NZ_OPENBANK_MCP_SESSION_DAYS` (connector session length, 1 to
   90 days, default 30; used while Google omits `refresh_expires_in`).

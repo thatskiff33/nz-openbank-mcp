@@ -6,13 +6,25 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Upgrading
+
+- **Breaking: HTTP OAuth mode needs `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`.** It encrypts the OAuth state directory, which the JWT signing key used to do. Once the upgrade below is finished, a leaked signing key alone no longer decrypts the live state, and the two keys rotate independently. Backups of the state taken before the upgrade stay decryptable with the signing key. OAuth mode refuses to start without it. To upgrade and keep existing sessions:
+  1. Generate a key with `openssl rand -base64 48`; it must differ from the signing key.
+  2. Set `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to it, and set `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` to the current `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`.
+  3. Restart. The startup log reports how many stored entries were re-encrypted with the new key.
+  4. After that one restart, remove `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart again.
+
+  [Secrets operations](docs/secrets-operations.md) has the same steps. Bearer mode and stdio need no change.
+
+### Other changes
+
 - The server no longer serves FastMCP's `subscriptions/listen` method or
   advertises `listChanged` and `resources.subscribe` on the 2026-07-28
   protocol, so clients do not hold an idle stream open per connection. The
   tool list never changes. An operator can turn it back on by setting
   `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=true` as an environment variable
   (FastMCP 4.2.5 or later); a `FASTMCP_ENV_FILE` entry is ignored.
-
+- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` rotates the state encryption key without signing anyone out: at startup the server re-encrypts every stored entry that key decrypts with the current key. Each OAuth startup also warns with the number of stored entries that no configured key decrypts.
 - HTTP OAuth mode: connector sessions (Claude, ChatGPT and other connectors
   signed in with Google) now last 30 days from sign-in by default, plus at
   most one access-token lifetime (about an hour), instead of one year; then

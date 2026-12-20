@@ -41,8 +41,8 @@ values from the tunnel's environment, so treat that child as able to see
 
 `nz-openbank-http.env` is loaded only by `nz-openbank-http.service`, which runs
 under its own dynamic user, so the tunnel process cannot read
-`NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET`, `NZ_OPENBANK_MCP_JWT_SIGNING_KEY` or
-`NZ_OPENBANK_MCP_BEARER_TOKEN`.
+`NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET`, `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`,
+`NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` or `NZ_OPENBANK_MCP_BEARER_TOKEN`.
 
 The systemd unit is:
 
@@ -209,13 +209,14 @@ verified.
 ## Rotate OAuth JWT Signing Key
 
 Use this when `NZ_OPENBANK_MCP_JWT_SIGNING_KEY` is exposed or intentionally
-rotated. Rotation signs every connector out and makes stored state
-undecryptable, so connectors re-register and users sign in again.
+rotated. Every token the server has issued stops working, so each connector
+signs in again. Stored state stays readable, because
+`NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` encrypts it.
 
-`/var/lib/nz-openbank-http/oauth-proxy` holds client registrations, pending
-authorization codes, token mappings and the upstream Google access and refresh
-tokens, all encrypted with a key derived from the signing key. Anyone holding
-the old key and a copy of that directory (including backups) can decrypt them.
+If the signing key was exposed while it still encrypted the state (before the
+move to a separate state key, or while it was set as
+`NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`), treat the state as exposed
+too and also follow "Rotate OAuth state encryption key after exposure" below.
 
 1. Generate a new key:
 
@@ -226,18 +227,84 @@ the old key and a copy of that directory (including backups) can decrypt them.
 2. Stop `nz-openbank-http.service`.
 3. Replace only `NZ_OPENBANK_MCP_JWT_SIGNING_KEY` with `sudoedit
    /etc/nz-openbank-mcp/nz-openbank-http.env`.
+4. If the env file itself was exposed, the state encryption key in it was
+   exposed too. Also follow "Rotate OAuth state encryption key after
+   exposure" below, and rotate the Google client secret.
+5. Start the service and reconnect each connector.
+
+## Move To A Separate State Encryption Key
+
+Releases before `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` existed encrypted
+`/var/lib/nz-openbank-http/oauth-proxy` with a key derived from the signing
+key. OAuth mode now refuses to start until the state encryption key is set.
+To upgrade and keep existing sessions:
+
+1. Generate a new key with `openssl rand -base64 48`.
+2. With `sudoedit /etc/nz-openbank-mcp/nz-openbank-http.env`, set
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to the new key and
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` to the current value of
+   `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`. Leave the signing key unchanged.
+3. Restart `nz-openbank-http.service`. The startup log reports how many
+   entries it re-encrypted with the new key. Confirm a connector still works.
+4. After that one restart, remove
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart again.
+
+If step 3 instead warns that entries could not be decrypted and reports none
+re-encrypted, check the value of `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`
+before removing it.
+
+Copies of the state directory taken before this change, including backups,
+stay decryptable with the signing key. Rotate the signing key (above) once the
+move is finished if such copies could have left your control.
+
+If the signing key has been exposed, do not carry it over as the previous key.
+Set only `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`, follow "Rotate OAuth state
+encryption key after exposure" below from step 2, then rotate the signing key
+(above).
+
+## Rotate OAuth State Encryption Key
+
+`/var/lib/nz-openbank-http/oauth-proxy` holds client registrations, pending
+authorization codes, token mappings and the upstream Google access and refresh
+tokens, all encrypted with a key derived from
+`NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`. Anyone holding that key and a copy of
+the directory (including backups) can decrypt them. The server also decrypts
+with `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` when it is set, and at
+startup re-encrypts every entry that key decrypts with the current key. Entries
+neither key decrypts are read as misses, so the affected connector registers
+and signs in again; each startup logs a warning with their number.
+
+Routine rotation, which keeps sessions:
+
+1. Generate a new key with `openssl rand -base64 48`.
+2. With `sudoedit /etc/nz-openbank-mcp/nz-openbank-http.env`, move the current
+   value of `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and set
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to the new key.
+3. Restart `nz-openbank-http.service`. The startup log reports how many
+   entries it re-encrypted with the new key. Confirm a connector still works.
+   If it also warns that entries could not be decrypted, check the value of
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`.
+4. After one restart that logs the rotation, remove
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart.
+
+Rotate OAuth state encryption key after exposure:
+
+1. Generate a new key with `openssl rand -base64 48`.
+2. Stop `nz-openbank-http.service`.
+3. Replace `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` and make sure
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` is not set.
 4. Remove the old encrypted state, as in
-   [Sign Out Every Connector](#sign-out-every-connector). This is required
-   when the key was exposed:
+   [Sign Out Every Connector](#sign-out-every-connector):
 
    ```bash
    sudo rm -rf /var/lib/nz-openbank-http/oauth-proxy
    ```
 
-5. If the key was exposed, also rotate the Google client secret (below) and ask
-   each allowed user to remove the app's access at
-   https://myaccount.google.com/permissions, which revokes the stored Google
-   refresh tokens. The server requests only `openid email profile`.
+5. Rotate the Google client secret (below) and ask each allowed user to
+   remove the app's access at https://myaccount.google.com/permissions, which
+   revokes the stored Google refresh tokens. The server requests only
+   `openid email profile`.
 6. Start the service and reconnect each connector.
 
 ## Rotate Google OAuth Client Secret
@@ -349,7 +416,10 @@ Connectors then re-register and their users sign in again.
 
 There is no per-user or per-connector sign-out; this removes every session.
 If the signing key may have leaked, use
-[Rotate OAuth JWT Signing Key](#rotate-oauth-jwt-signing-key) instead.
+[Rotate OAuth JWT Signing Key](#rotate-oauth-jwt-signing-key) instead. If the
+whole env file may have leaked, the state encryption key in it leaked too:
+also follow "Rotate OAuth state encryption key after exposure" in
+[Rotate OAuth State Encryption Key](#rotate-oauth-state-encryption-key).
 
 ## Remove An Allowlisted User
 
@@ -446,9 +516,10 @@ tokens issued by this server; it never receives the Akahu tokens.
 
 Exclude `oauth-proxy/` from every backup of the state directory. It holds
 connector sessions and Google tokens, encrypted with a key derived from
-`NZ_OPENBANK_MCP_JWT_SIGNING_KEY`, so a backup of it plus the key decrypts
-all of them, and a backup outlives a sign-out or key rotation done on the
-host. Losing it only means connectors re-register and users sign in again.
+`NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` (from `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`
+in releases before the state key existed), so a backup of it plus that key
+decrypts all of them, and a backup outlives a sign-out or key rotation done on
+the host. Losing it only means connectors re-register and users sign in again.
 
 With `DynamicUser=yes`, systemd keeps the directory at
 `/var/lib/private/nz-openbank-http` and links `/var/lib/nz-openbank-http` to
@@ -459,10 +530,14 @@ it. Exclude both paths:
 /var/lib/private/nz-openbank-http/oauth-proxy
 ```
 
-If `oauth-proxy/` is already in a backup, delete those copies. If the signing
-key could also be in a backup (for example, a backup of
-`/etc/nz-openbank-mcp`), follow
-[Rotate OAuth JWT Signing Key](#rotate-oauth-jwt-signing-key) as well.
+If `oauth-proxy/` is already in a backup, delete those copies. If the env file
+could also be in a backup (for example, a backup of `/etc/nz-openbank-mcp`),
+follow "Rotate OAuth state encryption key after exposure" in
+[Rotate OAuth State Encryption Key](#rotate-oauth-state-encryption-key) and
+[Rotate OAuth JWT Signing Key](#rotate-oauth-jwt-signing-key) as well. A copy
+of `oauth-proxy/` made before the move to a separate state key decrypts with
+the signing key, so if the signing key alone could be in a backup alongside
+such a copy, follow the state exposure steps too.
 
 ## Rotate OpenAI Runtime API Key
 
