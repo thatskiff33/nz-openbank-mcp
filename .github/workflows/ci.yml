@@ -193,7 +193,7 @@ jobs:
         run: uv run pytest --no-cov
 
   # Coverage-guided fuzzing of the parsers, consent-prompt quoting and config
-  # validators (tests/fuzz_atheris.py). A fixed seed and run count keep runs
+  # validators (tests/fuzz_atheris.py). Fixed seeds and a run count make runs
   # repeatable; max_total_time caps the job if a runner is slow.
   fuzz:
     name: fuzz
@@ -215,6 +215,8 @@ jobs:
           save-cache: ${{ github.event_name != 'pull_request' }}
       - run: uv sync --locked --extra dev
       - name: atheris, 300000 inputs from seed 1
+        env:
+          PYTHONHASHSEED: "0" # with -seed, makes every run take the same inputs
         run: |
           uv run python -m tests.fuzz_atheris -seed=1 -runs=300000 -max_len=4096 \
             -len_control=0 -timeout=10 -max_total_time=300 -print_final_stats=1 \

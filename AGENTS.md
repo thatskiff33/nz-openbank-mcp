@@ -24,7 +24,8 @@ uv export --frozen --no-emit-project --all-extras --format requirements-txt \
 uv run --no-project python scripts/sync_plugin_manifests.py --check
 uv run --no-project python scripts/check_packaging.py
 uv run --no-project python scripts/check_md_links.py
-uv run python -m tests.fuzz_atheris -seed=1 -runs=300000 -max_len=4096 -len_control=0  # Linux x86_64, 3.14
+PYTHONHASHSEED=0 uv run python -m tests.fuzz_atheris -seed=1 -runs=300000 \
+  -max_len=4096 -len_control=0     # fuzzing; Linux x86_64 with Python 3.14
 uvx --from actionlint-py==1.7.12.25 actionlint && uvx zizmor==1.31.1 --offline .github/
 ```
 
