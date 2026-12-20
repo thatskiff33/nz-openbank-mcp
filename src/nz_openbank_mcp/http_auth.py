@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import json
 import logging
+import os
+import stat
+import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -138,15 +142,22 @@ def _registration_ttl(collection: str | None, ttl: SupportsFloat | None) -> Supp
     return ttl
 
 
+# What reading or rewriting a stray, corrupt or vanished registration file raises.
+_UNREADABLE = (OSError, ValueError, AttributeError, TypeError)
+
+
 def _count_live_entries(directory: Path) -> int:
     now = datetime.now(UTC)
     live = 0
     for path in directory.glob("*.json"):
         try:
             expires_at = json.loads(path.read_text(encoding="utf-8")).get("expires_at")
+            if expires_at is None or datetime.fromisoformat(expires_at) > now:
+                live += 1
         except FileNotFoundError:
             continue  # culled after the listing
-        if expires_at is None or datetime.fromisoformat(expires_at) > now:
+        except _UNREADABLE:
+            # Counted, so a stray or corrupt file cannot fail every registration.
             live += 1
     return live
 
@@ -155,15 +166,34 @@ def _add_missing_expiry(directory: Path, ttl_seconds: float) -> int:
     expires_at = (datetime.now(UTC) + timedelta(seconds=ttl_seconds)).isoformat()
     changed = 0
     for path in directory.glob("*.json"):
-        entry = json.loads(path.read_text(encoding="utf-8"))
-        if entry.get("expires_at") is not None:
+        try:
+            if path.is_symlink():
+                continue
+            entry = json.loads(path.read_text(encoding="utf-8"))
+            if entry.get("expires_at") is not None:
+                continue
+            entry["expires_at"] = expires_at
+            _replace_file(path, json.dumps(entry))
+        except _UNREADABLE:
+            logger.warning("Left OAuth client registration file %s unchanged", path.name)
             continue
-        entry["expires_at"] = expires_at
-        staged = path.with_name(f"{path.name}.tmp")
-        staged.write_text(json.dumps(entry), encoding="utf-8")
-        staged.replace(path)
         changed += 1
     return changed
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Replace a file atomically, keeping its permission bits."""
+    mode = stat.S_IMODE(path.stat().st_mode)
+    descriptor, staged = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
+        os.chmod(staged, mode)
+        os.replace(staged, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(staged)
+        raise
 
 
 def durable_client_storage(state_dir: Path, signing_key: str) -> DurableOAuthStorage:
@@ -256,9 +286,12 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
             if stored >= MAX_CLIENT_REGISTRATIONS:
                 logger.warning(
                     "Refused an OAuth client registration: %d unexpired registrations "
-                    "stored, limit %d",
+                    "stored, limit %d. Registrations expire %d days after their last "
+                    "sign-in or token refresh; deleting oauth-proxy/ in the state "
+                    "directory clears them sooner and signs every connector out.",
                     stored,
                     MAX_CLIENT_REGISTRATIONS,
+                    CLIENT_REGISTRATION_TTL_SECONDS // 86400,
                 )
                 raise RegistrationError(
                     "invalid_client_metadata",

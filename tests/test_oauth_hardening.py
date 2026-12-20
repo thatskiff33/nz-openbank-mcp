@@ -541,6 +541,10 @@ def test_registration_ttl_is_thirty_days() -> None:
     assert http_auth.CLIENT_REGISTRATION_TTL_SECONDS == 30 * 24 * 60 * 60
 
 
+def test_registration_limit_is_500() -> None:
+    assert http_auth.MAX_CLIENT_REGISTRATIONS == 500
+
+
 async def test_registration_is_stored_with_the_ttl(fake_env: None, tmp_path: Path) -> None:
     mcp, app = _durable_app(tmp_path)
     with TestClient(app) as client:
@@ -761,6 +765,7 @@ async def test_registrations_are_refused_at_the_limit(
     for client_id in existing:
         assert await mcp.auth.get_client(client_id) is not None  # type: ignore[union-attr]
     assert "3 unexpired registrations stored, limit 3" in caplog.text
+    assert "expire 30 days after their last sign-in or token refresh" in caplog.text
     assert "google-secret" not in caplog.text
     assert SIGNING_KEY not in caplog.text
 
@@ -858,6 +863,124 @@ def test_a_registration_removed_while_counting_is_skipped(
     monkeypatch.setattr(Path, "read_text", culled_meanwhile)
 
     assert http_auth._count_live_entries(tmp_path) == 1
+
+
+_BAD_REGISTRATION_FILES: list[bytes | None] = [
+    b"not json",
+    b"[]",
+    b'{"expires_at": 5}',
+    b'{"expires_at": "not a date"}',
+    b"\xff\xfe",
+    None,  # a directory named like a registration
+]
+
+
+def _write_bad_files(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for n, content in enumerate(_BAD_REGISTRATION_FILES):
+        path = directory / f"bad-{n}.json"
+        if content is None:
+            path.mkdir()
+        else:
+            path.write_bytes(content)
+
+
+@pytest.mark.parametrize("content", _BAD_REGISTRATION_FILES)
+def test_an_unreadable_registration_file_counts_as_live(
+    tmp_path: Path, content: bytes | None
+) -> None:
+    path = tmp_path / "bad.json"
+    if content is None:
+        path.mkdir()
+    else:
+        path.write_bytes(content)
+
+    assert http_auth._count_live_entries(tmp_path) == 1
+
+
+async def test_a_stray_registration_file_does_not_break_registration(tmp_path: Path) -> None:
+    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    _write_bad_files(storage._registrations)
+    provider = _provider(client_storage=storage)
+
+    await provider.register_client(_client_info("connector"))
+
+    assert await provider.get_client("connector") is not None
+    assert await storage.live_registration_count() == len(_BAD_REGISTRATION_FILES) + 1
+
+
+async def _legacy_registration(storage: Any, key: str) -> None:
+    from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+
+    # Write as the store did before registrations had a TTL.
+    await FernetEncryptionWrapper.put(
+        storage, key=key, value={"v": key}, collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    )
+
+
+async def test_bad_files_do_not_stop_older_registrations_getting_an_expiry(
+    tmp_path: Path,
+) -> None:
+    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    await _legacy_registration(storage, "legacy-1")
+    await _legacy_registration(storage, "legacy-2")
+    _write_bad_files(storage._registrations)
+
+    assert await storage.expire_legacy_registrations() == 2
+
+    for key in ("legacy-1", "legacy-2"):
+        assert await _registration_ttl(storage, key) == pytest.approx(
+            http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60
+        )
+        assert await storage.get(key=key, collection=http_auth.CLIENT_REGISTRATION_COLLECTION) == {
+            "v": key
+        }
+
+
+async def test_a_failed_rewrite_leaves_the_file_and_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    await _legacy_registration(storage, "legacy")
+    (before,) = storage._registrations.glob("*.json")
+    original = before.read_bytes()
+
+    def refuse(*_args: Any) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr(http_auth.os, "replace", refuse)
+
+    assert await storage.expire_legacy_registrations() == 0
+    assert before.read_bytes() == original
+    assert sorted(p.name for p in storage._registrations.iterdir()) == [before.name]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+async def test_setting_an_expiry_keeps_the_file_mode(tmp_path: Path) -> None:
+    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    await _legacy_registration(storage, "legacy")
+    (path,) = storage._registrations.glob("*.json")
+    path.chmod(0o640)
+
+    assert await storage.expire_legacy_registrations() == 1
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    assert await _registration_ttl(storage, "legacy") is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra rights on Windows")
+async def test_setting_an_expiry_skips_symlinks(tmp_path: Path) -> None:
+    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage._registrations.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "elsewhere.json"
+    target.write_text('{"value": {}}')
+    link = storage._registrations / "link.json"
+    link.symlink_to(target)
+
+    assert await storage.expire_legacy_registrations() == 0
+
+    assert link.is_symlink()
+    assert target.read_text() == '{"value": {}}'
 
 
 async def test_registrations_from_before_the_ttl_are_given_one(tmp_path: Path) -> None:
