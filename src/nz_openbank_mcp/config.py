@@ -435,8 +435,12 @@ class McpOAuthConfig(_Settings):
         days: int | None = None
         if isinstance(value, int) and not isinstance(value, bool):
             days = value
-        elif isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
-            days = int(value.strip())
+        elif isinstance(value, str):
+            text = value.strip()
+            # Checking the length first keeps a huge value on the range message
+            # instead of Python's integer digit-limit error.
+            if text.isascii() and text.isdigit() and len(text) <= len(str(MAX_SESSION_DAYS)):
+                days = int(text)
         if days is None or not MIN_SESSION_DAYS <= days <= MAX_SESSION_DAYS:
             raise ValueError(
                 f"NZ_OPENBANK_MCP_SESSION_DAYS must be a whole number from "

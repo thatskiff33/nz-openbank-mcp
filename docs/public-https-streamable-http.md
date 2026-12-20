@@ -100,13 +100,15 @@ fallback: FastMCP uses it while Google's token response omits
 
 The deadline is stored with each session when it starts. Changing
 `NZ_OPENBANK_MCP_SESSION_DAYS` applies only to sessions started afterwards,
-and sessions started before this release keep their stored one-year expiry,
-until the signing key is rotated. Removing an account from the allowlist and
-restarting the service blocks it on its next request, because the server
-reads the allowlist at startup. To end every session at once, for example
-after a stolen token or to apply a new session length to older sessions,
-rotate the signing key and remove the old state as described in
-[secrets-operations.md](secrets-operations.md#rotate-oauth-jwt-signing-key).
+and sessions started before this release keep their stored one-year expiry
+until they are ended. Removing an account from the allowlist and restarting
+the service blocks it on its next request, because the server reads the
+allowlist at startup. To end every session at once, for example after a
+stolen token or to apply a new session length to older sessions, follow
+[Sign Out Every Connector](secrets-operations.md#sign-out-every-connector).
+If the signing key may have leaked, follow
+[Rotate OAuth JWT Signing Key](secrets-operations.md#rotate-oauth-jwt-signing-key)
+instead.
 
 Allowlist semantics:
 

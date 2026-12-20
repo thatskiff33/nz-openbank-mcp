@@ -15,9 +15,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
   It is a fallback, used while Google's token response omits
   `refresh_expires_in`. A changed value applies only to sessions started
   afterwards. Sessions started before this release keep their stored
-  one-year expiry until the JWT signing key is rotated. To apply the new
-  limit to them, rotate the key as described in
-  `docs/secrets-operations.md`; every connector then needs to sign in again.
+  one-year expiry until they are ended. To apply the new limit to them,
+  follow "Sign Out Every Connector" in `docs/secrets-operations.md`, or
+  rotate the JWT signing key if it may have leaked; every connector then
+  needs to sign in again.
 - Consent prompts refuse a list argument with more than 20 items (name-check
   `initials`, support-ticket `fields`) before asking, so every item can be
   read before approving.

@@ -449,7 +449,9 @@ def test_session_days_accepts_whole_days_from_1_to_90(
     assert McpOAuthConfig().session_days == days
 
 
-@pytest.mark.parametrize("raw", ["0", "91", "-1", "1.5", "30d", "", "\u0663\u0660"])
+@pytest.mark.parametrize(
+    "raw", ["0", "91", "-1", "1.5", "30d", "", "\u0663\u0660", "100", "9" * 5000]
+)
 def test_session_days_outside_1_to_90_fails_at_startup(
     monkeypatch: pytest.MonkeyPatch, clean_oauth_env: None, raw: str
 ) -> None:
