@@ -26,11 +26,10 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import SecretStr
 from starlette.routing import Route
 
+from nz_openbank_mcp.config import DEFAULT_SESSION_DAYS
+
 GOOGLE_OAUTH_SCOPES = ["openid", "email", "profile"]
-# FastMCP uses this as the lifetime of a connector session only while Google's
-# token response omits `refresh_expires_in`; a value there replaces it. The
-# deadline is set at sign-in and refreshes keep it.
-SESSION_LIFETIME_SECONDS = 30 * 24 * 60 * 60
+SECONDS_PER_DAY = 24 * 60 * 60
 
 
 class StaticBearerAuthProvider(AuthProvider):
@@ -115,6 +114,7 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
         jwt_signing_key: str,
         allowed_redirect_uris: list[str],
         client_storage: AsyncKeyValue,
+        session_days: int = DEFAULT_SESSION_DAYS,
     ) -> None:
         self._allowed_users = frozenset(_normalise_email(value) for value in allowed_users)
         self._allowed_domains = frozenset(_normalise_domain(value) for value in allowed_domains)
@@ -130,7 +130,10 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
             client_storage=client_storage,
             jwt_signing_key=jwt_signing_key,
             require_authorization_consent=True,
-            fallback_refresh_token_expiry_seconds=SESSION_LIFETIME_SECONDS,
+            # FastMCP uses this as the session lifetime only while Google's token
+            # response omits `refresh_expires_in`; a value there replaces it. The
+            # deadline is set at sign-in and refreshes keep it.
+            fallback_refresh_token_expiry_seconds=session_days * SECONDS_PER_DAY,
         )
 
     async def load_access_token(self, token: str) -> FastMCPAccessToken | None:

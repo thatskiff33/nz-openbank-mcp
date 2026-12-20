@@ -163,9 +163,10 @@ The HTTP entrypoint adds two settings classes, read only by `http_main`:
   `_SECRET`, `NZ_OPENBANK_MCP_PUBLIC_BASE_URL`, the sign-in allowlist
   `NZ_OPENBANK_MCP_ALLOWED_USERS` and `_ALLOWED_DOMAINS` (Google-verified
   email, hosted-domain checked), `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`,
-  `NZ_OPENBANK_MCP_STATE_DIR` (durable client and token storage), and
+  `NZ_OPENBANK_MCP_STATE_DIR` (durable client and token storage),
   `NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS` (replaces the default redirect URI
-  list).
+  list), and `NZ_OPENBANK_MCP_SESSION_DAYS` (connector session length, 1 to
+  90 days, default 30; used while Google omits `refresh_expires_in`).
 
 `.env.example` lists every setting; `docs/public-https-streamable-http.md`
 covers deployment.

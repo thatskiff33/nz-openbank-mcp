@@ -331,6 +331,28 @@ def test_http_server_storage_is_encrypted_file_store(fake_env: None, tmp_path: P
     assert isinstance(mcp.auth._client_storage, FernetEncryptionWrapper)  # type: ignore[union-attr]
 
 
+@pytest.mark.parametrize("days", [1, 7, 90])
+def test_session_days_setting_reaches_the_provider(
+    fake_env: None, tmp_path: Path, days: int
+) -> None:
+    from nz_openbank_mcp.server import build_http_server
+
+    mcp = build_http_server(
+        McpHttpConfig(auth_mode="oauth"),
+        _oauth_config(state_dir=str(tmp_path), session_days=days),
+    )
+
+    assert mcp.auth._fallback_refresh_token_expiry_seconds == days * 24 * 60 * 60  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("days", [0, 91, 1.5, True])
+def test_session_days_rejects_values_outside_1_to_90(days: object) -> None:
+    with pytest.raises(
+        ValidationError, match="NZ_OPENBANK_MCP_SESSION_DAYS must be a whole number from 1 to 90"
+    ):
+        _oauth_config(session_days=days)
+
+
 def test_registrations_survive_restart_encrypted(fake_env: None, tmp_path: Path) -> None:
     import asyncio
     import json
@@ -531,7 +553,8 @@ async def test_connector_session_ends_30_days_after_sign_in(
     signed_in = 1_800_000_000
     monkeypatch.setattr(time, "time", lambda: float(signed_in))
 
-    provider = _provider()
+    # The session length comes from the config default, as an unset environment gives.
+    provider = _provider(session_days=_oauth_config().session_days)
     provider.get_routes("/mcp")  # creates the JWT issuer, as mounting the server does
     provider._token_validator.verify_token = AsyncMock(  # type: ignore[method-assign]
         return_value=_access("owner@example.com")
