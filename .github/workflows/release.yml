@@ -154,6 +154,7 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+          retention-days: 7
 
       - name: upload release notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -161,6 +162,7 @@ jobs:
           name: notes
           path: notes.md
           if-no-files-found: error
+          retention-days: 7
 
   build-mcpb:
     name: build .mcpb desktop extension
@@ -203,6 +205,7 @@ jobs:
           name: mcpb
           path: dist/*.mcpb
           if-no-files-found: error
+          retention-days: 7
 
   # The npm launcher tarball, checked file for file against npm/ and the tag.
   # Its name and sha256 are job outputs, which later jobs check it against.

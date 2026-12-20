@@ -653,6 +653,67 @@ RELEASE_SIGNING_FAULTS = [
         "github-release must run gh release edit exactly once, not 0",
         id="never-published",
     ),
+    pytest.param(
+        'immutable. Nothing was changed." >&2\n            exit 1\n',
+        'immutable. Nothing was changed." >&2\n            true\n',
+        "github-release must contain 'if grep -qx published",
+        id="published-guard-without-exit",
+    ),
+    pytest.param(
+        'then re-run this job." >&2\n            exit 1\n',
+        'then re-run this job." >&2\n            true\n',
+        'github-release must contain \'if [ "$drafts" -gt 1 ]',
+        id="drafts-guard-without-exit",
+    ),
+    pytest.param(
+        '<(echo "$attached") >&2 || true\n            exit 1\n',
+        '<(echo "$attached") >&2 || true\n            true\n',
+        'github-release must contain \'if [ "$attached" != "$expected" ]',
+        id="asset-guard-without-exit",
+    ),
+    pytest.param(
+        "attached=$(gh release view",
+        'attached="$expected"; unused=$(gh release view',
+        "github-release must contain 'attached=$(gh release view",
+        id="attached-from-local-files",
+    ),
+    pytest.param(
+        '          if grep -qx published <<<"$states"; then\n',
+        '          states=""\n          if grep -qx published <<<"$states"; then\n',
+        "github-release must set $states exactly once, not 2",
+        id="states-forced-empty",
+    ),
+    pytest.param(
+        '          drafts=$(grep -cx draft <<<"$states" || true)\n',
+        '          drafts=$(grep -cx draft <<<"$states" || true)\n          drafts+=1\n',
+        "github-release must set $drafts exactly once, not 2",
+        id="drafts-appended",
+    ),
+    pytest.param(
+        "        run: |\n          set -euo pipefail\n          states=",
+        "        run: |\n          states=",
+        "github-release must run 'set -euo pipefail",
+        id="release-step-without-set-e",
+    ),
+    pytest.param(
+        'states=$(gh api --paginate "repos',
+        'states=$(gh api "repos',
+        "github-release must contain 'states=$(gh api --paginate",
+        id="listing-without-paginate",
+    ),
+    pytest.param(
+        "releases?per_page=100",
+        "releases?per_page=1",
+        "github-release must contain 'states=$(gh api --paginate",
+        id="listing-one-page-of-one",
+    ),
+    pytest.param(
+        '          gh release upload "$GITHUB_REF_NAME"',
+        '          curl -X PATCH "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1"\n'
+        '          gh release upload "$GITHUB_REF_NAME"',
+        "github-release must not run curl or wget",
+        id="curl-write",
+    ),
 ]
 
 

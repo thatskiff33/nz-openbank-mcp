@@ -255,14 +255,17 @@ The re-run uses the same files, checks them against `sign`'s list again, and
 finds the draft for the tag instead of creating a second one. It re-uploads
 every file with `--clobber`, which replaces any file an earlier attempt
 uploaded, checks that the draft holds exactly the checked files, and
-publishes it. The `sign` job's artifact is kept for 7 days, so re-run within
-that time.
+publishes it. The re-run needs this run's `dist`, `mcpb`, `notes` and
+`signatures` artifacts, which are kept for 7 days, so re-run within that time.
 
 The re-run stops without changing anything if:
 
 - the tag's release is already published. Published releases are immutable,
-  so it cannot be finished or corrected; follow
-  [Yanking a bad release](#yanking-a-bad-release) if it is wrong.
+  so it cannot be finished or corrected. The earlier attempt's publish may
+  have succeeded with its response lost, so check the release on the
+  Releases page: if it has every file and the right notes, there is nothing
+  to do. If it is wrong, follow
+  [Yanking a bad release](#yanking-a-bad-release).
 - the tag has more than one draft release. Delete the extra drafts on the
   Releases page, keeping one, then re-run.
 - the draft holds a file that is not one of the checked files. Delete that
