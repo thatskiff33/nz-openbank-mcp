@@ -188,6 +188,8 @@ def _replace_file(path: Path, text: str) -> None:
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
         os.chmod(staged, mode)
         os.replace(staged, path)
     except BaseException:

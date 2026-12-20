@@ -766,6 +766,7 @@ async def test_registrations_are_refused_at_the_limit(
         assert await mcp.auth.get_client(client_id) is not None  # type: ignore[union-attr]
     assert "3 unexpired registrations stored, limit 3" in caplog.text
     assert "expire 30 days after their last sign-in or token refresh" in caplog.text
+    assert "deleting oauth-proxy/" in caplog.text
     assert "google-secret" not in caplog.text
     assert SIGNING_KEY not in caplog.text
 
@@ -953,6 +954,29 @@ async def test_a_failed_rewrite_leaves_the_file_and_no_temporary_file(
     assert await storage.expire_legacy_registrations() == 0
     assert before.read_bytes() == original
     assert sorted(p.name for p in storage._registrations.iterdir()) == [before.name]
+
+
+async def test_setting_an_expiry_syncs_the_file_before_replacing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    await _legacy_registration(storage, "legacy")
+    calls: list[str] = []
+    fsync, replace = http_auth.os.fsync, http_auth.os.replace
+
+    def record_fsync(descriptor: int) -> None:
+        calls.append("fsync")
+        fsync(descriptor)
+
+    def record_replace(source: Any, target: Any) -> None:
+        calls.append("replace")
+        replace(source, target)
+
+    monkeypatch.setattr(http_auth.os, "fsync", record_fsync)
+    monkeypatch.setattr(http_auth.os, "replace", record_replace)
+
+    assert await storage.expire_legacy_registrations() == 1
+    assert calls == ["fsync", "replace"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
