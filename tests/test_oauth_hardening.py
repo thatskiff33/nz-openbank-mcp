@@ -843,9 +843,19 @@ async def test_registrations_without_durable_storage_have_no_limit(
     assert await provider.get_client("memory") is not None
 
 
-def test_a_registration_removed_while_counting_is_skipped(tmp_path: Path) -> None:
-    (tmp_path / "gone.json").symlink_to(tmp_path / "missing")
+def test_a_registration_removed_while_counting_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "gone.json").write_text('{"value": {}}')
     (tmp_path / "kept.json").write_text('{"value": {}}')
+    read_text = Path.read_text
+
+    def culled_meanwhile(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == "gone.json":
+            raise FileNotFoundError(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", culled_meanwhile)
 
     assert http_auth._count_live_entries(tmp_path) == 1
 
