@@ -395,7 +395,8 @@ cd nz-openbank-mcp
 uv sync --extra dev
 uv run pytest                 # 100% line and branch coverage is required
 uv run ruff check . && uv run mypy src
-FASTMCP_ENV_FILE=/dev/null uv run fastmcp dev src/nz_openbank_mcp/server.py
+FASTMCP_ENV_FILE=/dev/null FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=false \
+  uv run fastmcp dev src/nz_openbank_mcp/server.py
 ```
 
 To use a local checkout from Claude Code:

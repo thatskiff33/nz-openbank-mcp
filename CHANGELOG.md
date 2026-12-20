@@ -10,7 +10,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
   advertises `listChanged` and `resources.subscribe` on the 2026-07-28
   protocol, so clients do not hold an idle stream open per connection. The
   tool list never changes. An operator can turn it back on by setting
-  `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=true` (FastMCP 4.2.5 or later).
+  `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=true` as an environment variable
+  (FastMCP 4.2.5 or later); a `FASTMCP_ENV_FILE` entry is ignored.
 
 - HTTP OAuth mode: connector sessions (Claude, ChatGPT and other connectors
   signed in with Google) now last 30 days from sign-in by default, plus at
