@@ -72,6 +72,8 @@ comes from a reverse proxy in front of a public URL such as
 | Base URL redirection exfiltrates Akahu tokens | `AKAHU_BASE_URL` must be HTTPS to `api.akahu.io` (port 443), with no credentials, query, fragment, whitespace or control characters. Another host requires `AKAHU_ALLOW_CUSTOM_BASE_URL=true` in the process environment; an env file cannot set it. The server logs a warning at startup when the host is not Akahu. |
 | Retries duplicate non-idempotent writes | GETs, the batch ID lookup and refreshes retry up to 3 times on 5xx and transport errors. Support tickets and name checks are sent once, because a timed-out POST may already have taken effect. HTTP 429 is retried for all requests (Akahu did not process them), with `Retry-After` capped at 60 seconds. |
 | Unauthenticated HTTP access | Every HTTP MCP request requires auth; unauthenticated calls get HTTP 401. Bearer tokens must be at least 32 visible ASCII characters with at least 10 distinct characters. |
+| Disk exhaustion via unauthenticated client registration | `/register` needs no sign-in and each call stores a record. At most 500 unexpired registrations are kept; beyond that `/register` refuses new clients, and connectors already registered keep working. Registrations expire 30 days after their last successful sign-in or token refresh, and expired entries are culled at startup and hourly. The Caddy example rate limits the OAuth endpoints per client IP, with a separate limit of 10 registrations an hour on `/register`. The deployment baseline recommends a size-limited filesystem or quota for the state directory, plus monitoring, as the backstop for state other than registrations. |
+| Server-side request forgery via Client ID Metadata Documents | CIMD is turned off, so the server never fetches a client-supplied metadata URL and does not advertise `client_id_metadata_document_supported`. No supported connector needs it: under the MCP authorization spec a client uses a URL client ID only when the server advertises CIMD, and otherwise falls back to the dynamic registration this server offers (the MCP Python SDK 2.3.0 does exactly this). The connector check in `docs/connector-verification.md` confirms the fallback for claude.ai and ChatGPT on each deployment. |
 | Open redirect or code theft via dynamic client registration | Client redirect URIs must match an allowlist. Defaults are the Claude, ChatGPT and Cursor connector callbacks plus `http://localhost:*` and `http://127.0.0.1:*`. Configured entries must be `https` with an exact path and no wildcard in the host or path, or plain `http` on a loopback host. Google's consent screen stays on. |
 | Unauthorized Google account obtains a session | Access requires `email_verified` plus an exact email match, or a hosted-domain (`hd`) claim match for Workspace accounts. The check runs before the proxy stores tokens, so a refused code is deleted and leaves nothing at rest. Every request's access token is checked again. Startup fails without an allowlist. |
 | Theft of OAuth state at rest | State is Fernet-encrypted with a key derived from the JWT signing key, in a directory kept at mode 0700. Expired entries are culled at startup and hourly. Rotating the signing key makes old entries undecryptable; they are read as misses. |
@@ -102,10 +104,23 @@ comes from a reverse proxy in front of a public URL such as
   (including backups) can read every secret listed above.
 - **Shared Akahu identity in HTTP mode.** Every allowlisted user or bearer
   holder acts as the same Akahu user, with no per-user separation.
-- **No application-level rate limiting.** The server adds no request or
-  auth-attempt rate limiting of its own. Apply limits at the reverse proxy if
-  needed. The shipped Caddy example configures none; its commented
-  `rate_limit` block needs a Caddy built with the caddy-ratelimit plugin.
+- **Rate limiting lives in the reverse proxy.** The server adds no request or
+  auth-attempt rate limiting of its own. The shipped Caddy example limits the
+  OAuth endpoints, but only in a Caddy built with the caddy-ratelimit module,
+  and its numbers are starting points. Limits are per IP, so an attacker with
+  many addresses can still reach the limit of 500 registrations. New
+  connectors are then refused until registrations expire, up to 30 days;
+  deleting the `oauth-proxy/` directory clears them sooner, at the cost of
+  every connector signing in again. Other OAuth requests also write state, so
+  the state-directory quota stays as the backstop. Other proxies need
+  equivalent limits.
+- **Idle connectors lose their registration.** A connector that neither signs
+  in nor refreshes a token successfully for 30 days finds its client ID gone. Clients built
+  on the TypeScript MCP SDK (1.32.3 checked) drop their credentials and
+  re-register on `invalid_client`; the Python MCP SDK (2.3.0 checked) keeps the
+  stale client ID and the sign-in page reports it as unregistered. How the
+  claude.ai and ChatGPT connectors recover is not yet confirmed; removing and
+  re-adding the connector always works.
 - **Platform-level redirect allowlist.** The default callbacks admit any
   account on those platforms. The Google allowlist and the consent screen are
   the controls that keep strangers out.
