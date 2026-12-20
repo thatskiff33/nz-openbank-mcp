@@ -24,6 +24,7 @@ uv export --frozen --no-emit-project --all-extras --format requirements-txt \
 uv run --no-project python scripts/sync_plugin_manifests.py --check
 uv run --no-project python scripts/check_packaging.py
 uv run --no-project python scripts/check_md_links.py
+uv run python -m tests.fuzz_atheris -seed=1 -runs=300000 -max_len=4096 -len_control=0  # Linux x86_64, 3.14
 uvx --from actionlint-py==1.7.12.25 actionlint && uvx zizmor==1.31.1 --offline .github/
 ```
 
@@ -190,6 +191,12 @@ covers deployment.
   `AsyncMock` methods (see `_fake_client()` in `tests/test_accounts.py`).
 - `tests/test_consent_e2e.py` drives consent through a real `fastmcp.Client`
   on both protocol eras.
+- `tests/fuzz_atheris.py` fuzzes the date parsers, `format_money`, `shown`,
+  `describe_request` and the config validators with Atheris against the
+  invariants in `tests/fuzz_properties.py`. Atheris installs only on Linux
+  x86_64 with Python 3.14; `tests/test_fuzz_properties.py` runs the same
+  invariants on fixed and seeded inputs everywhere. Add an invariant there
+  when a fuzzed function's contract changes.
 
 A new tool needs the happy path and empty or missing data. A new write also
 needs read-only refusal and all three consent outcomes.

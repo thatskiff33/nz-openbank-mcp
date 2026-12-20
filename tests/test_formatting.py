@@ -173,6 +173,15 @@ def test_akahu_bound_rejects_other_formats(bad: str) -> None:
         akahu_bound(bad, end=True)
 
 
+@pytest.mark.parametrize(("value", "end"), [("0001-01-01", False), ("9999-12-31", True)])
+def test_akahu_bound_rejects_days_at_the_edge_of_datetime(value: str, end: bool) -> None:
+    # Found by tests/fuzz_atheris.py: these overflowed with OverflowError.
+    from nz_openbank_mcp.formatting import akahu_bound
+
+    with pytest.raises(ValueError, match="out of range"):
+        akahu_bound(value, end=end)
+
+
 def test_nz_today_uses_nz_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     from datetime import date, tzinfo
 

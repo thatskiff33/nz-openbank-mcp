@@ -130,9 +130,13 @@ def akahu_bound(value: str | None, *, end: bool) -> str | None:
             ) from None
         return text
     day = date.fromisoformat(text)
-    if end:
-        day += timedelta(days=1)
-    instant = datetime.combine(day, time(), NZ_TZ) - timedelta(milliseconds=1)
+    try:
+        if end:
+            day += timedelta(days=1)
+        instant = datetime.combine(day, time(), NZ_TZ) - timedelta(milliseconds=1)
+    except OverflowError:
+        # 0001-01-01 as a start and 9999-12-31 as an end fall outside datetime.
+        raise ValueError(f"date filter {text!r} is out of range") from None
     return instant.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 

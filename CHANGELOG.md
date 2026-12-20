@@ -19,6 +19,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
   follow "Sign Out Every Connector" in `docs/secrets-operations.md`, or
   rotate the JWT signing key if it may have leaked; every connector then
   needs to sign in again.
+- Date filters of `0001-01-01` as a start or `9999-12-31` as an end are now
+  refused with a clear "out of range" error instead of an internal overflow.
 - OAuth mode: client registrations made through the public `/register`
   endpoint now expire 30 days after their last successful sign-in or token
   refresh, and the hourly cleanup deletes expired ones. Registrations stored

@@ -1,0 +1,307 @@
+"""Invariants of the input parsers, the consent-prompt quoting and the config validators.
+
+Each `check_*` function takes arbitrary input, calls the code under test and
+fails with AssertionError when an invariant breaks. An exception type that is
+not part of the function's contract propagates unchanged, so it fails too.
+
+`tests/fuzz_atheris.py` drives these with Atheris; `tests/test_fuzz_properties.py`
+runs them on fixed and seeded inputs on every platform. Functions are looked
+up through their module at call time, so a test can swap one for a broken
+version and see the property fail.
+"""
+
+from __future__ import annotations
+
+import re
+import string
+import tempfile
+import unicodedata
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
+
+from fastmcp.exceptions import ToolError
+from pydantic import ValidationError
+
+from nz_openbank_mcp import config, formatting, safety
+
+_DATE_ONLY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+_GROUPED_AMOUNT = re.compile(r"[0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2}", re.ASCII)
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+_UNESCAPES = {'"': '"', "\\": "\\", "n": "\n", "r": "\r", "t": "\t"}
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+_MAX_PORT = 65535
+# Decimal's default context holds 28 digits, so cents stop fitting near 1e26.
+# Below this bound format_money must always succeed.
+MONEY_LIMIT = Decimal(10) ** 25
+ONE_MS = timedelta(milliseconds=1)
+
+# Valid values for the settings a property does not vary.
+SIGNING_KEY = string.ascii_letters + string.digits
+STATE_DIR = tempfile.gettempdir()
+
+
+# ---------- formatting ----------
+
+
+def check_parse_iso_date(text: str) -> None:
+    """Returns an aware or naive datetime, or raises ValueError; a parse round-trips."""
+    try:
+        parsed = formatting.parse_iso_date(text)
+    except ValueError:
+        return
+    assert isinstance(parsed, datetime)
+    if text.endswith("Z"):
+        assert parsed.utcoffset() == timedelta(0), text
+    assert formatting.parse_iso_date(parsed.isoformat()) == parsed, text
+
+
+def check_akahu_bound(text: str | None, *, end: bool) -> None:
+    """Blank gives None; a day gives the instant before the right NZ midnight; else ValueError."""
+    stripped = (text or "").strip()
+    try:
+        bound = formatting.akahu_bound(text, end=end)
+    except ValueError:
+        assert stripped, "blank input must mean no bound"
+        if _DATE_ONLY.fullmatch(stripped):
+            _assert_unusable_day(stripped, end=end)
+        return
+    if not stripped:
+        assert bound is None
+        return
+    assert bound is not None, text
+    if not _DATE_ONLY.fullmatch(stripped):
+        # A timestamp passes through untouched and must itself parse.
+        assert bound == stripped, (text, bound)
+        formatting.parse_iso_date(bound)
+        return
+    day = date.fromisoformat(stripped)
+    assert bound.endswith("Z"), bound
+    instant = formatting.parse_iso_date(bound)
+    assert instant.utcoffset() == timedelta(0), bound
+    midnight = (instant + ONE_MS).astimezone(formatting.NZ_TZ)
+    assert midnight.time() == time(), bound
+    assert midnight.date() == (day + timedelta(days=1) if end else day), (text, end, bound)
+
+
+def _assert_unusable_day(text: str, *, end: bool) -> None:
+    """A YYYY-MM-DD refusal must be an invalid date or one at the edge of datetime."""
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        return
+    edge = (end and day == date.max) or (not end and day == date.min)
+    assert edge, f"valid day {text!r} refused (end={end})"
+
+
+def check_format_money(amount: float | int | Decimal, currency: str | None) -> None:
+    """Sign, prefix, grouping and two decimals are right, and the value is unchanged."""
+    exact = formatting.to_decimal(amount)
+    try:
+        out = formatting.format_money(amount, currency)
+    except InvalidOperation:
+        assert not exact.is_finite() or abs(exact) >= MONEY_LIMIT, amount
+        return
+    cents = formatting.to_cents(amount)
+    if currency is None:
+        prefix = ""
+    elif currency in {"", "NZD"}:
+        prefix = "$"
+    else:
+        prefix = f"{currency} "
+    head = ("-" if cents < 0 else "") + prefix
+    assert out.startswith(head), (amount, currency, out)
+    number = out.removeprefix(head)
+    assert _GROUPED_AMOUNT.fullmatch(number), out
+    assert Decimal(number.replace(",", "")) == abs(cents), (amount, out)
+
+
+# ---------- consent prompt quoting ----------
+
+
+def unquote(literal: str) -> str:
+    """Reverse `shown`, failing on anything it would not produce."""
+    assert len(literal) >= 2, literal
+    assert literal[0] == '"', literal
+    assert literal[-1] == '"', literal
+    inner = literal[1:-1]
+    out: list[str] = []
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        assert ch != '"', f"unescaped quote in {literal!r}"
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        kind = inner[i + 1]
+        if kind in _UNESCAPES:
+            out.append(_UNESCAPES[kind])
+            i += 2
+            continue
+        width = {"u": 4, "U": 8}[kind]
+        digits = inner[i + 2 : i + 2 + width]
+        assert len(digits) == width, literal
+        assert all(d in string.hexdigits for d in digits), literal
+        out.append(chr(int(digits, 16)))
+        i += 2 + width
+    return "".join(out)
+
+
+def check_shown(value: object) -> None:
+    """Over MAX_SHOWN_CHARS is refused; otherwise the literal is visible and lossless."""
+    if not isinstance(value, str):
+        try:
+            safety.shown(value)  # type: ignore[arg-type]
+        except ToolError:
+            return
+        raise AssertionError(f"non-text {type(value).__name__} was quoted")
+    try:
+        literal = safety.shown(value)
+    except ToolError:
+        assert len(value) > safety.MAX_SHOWN_CHARS, f"{len(value)} characters refused"
+        return
+    assert len(value) <= safety.MAX_SHOWN_CHARS, f"{len(value)} characters shown"
+    for ch in literal:
+        assert ch not in "\n\r\t", f"raw {ch!r} in {literal!r}"
+        assert unicodedata.category(ch) not in _HIDDEN_CATEGORIES, f"{ch!r} in {literal!r}"
+    assert len(literal.splitlines()) <= 1, literal
+    assert unquote(literal) == value, "the literal does not decode to the value"
+
+
+def check_describe_request(summary: str, values: list[tuple[str, str | list[str] | None]]) -> None:
+    """One line per non-empty value, each an exact quote; oversized input is refused."""
+    oversized = any(_too_big(v) for _, v in values if v)
+    try:
+        prompt = safety.describe_request(summary, values)
+    except ToolError:
+        assert oversized, "a value that fits was refused"
+        return
+    assert not oversized, "an oversized value was shown"
+    lines = prompt.split("\n")
+    kept = [(label, v) for label, v in values if v]
+    assert lines[0] == summary
+    assert len(lines) == 1 + len(kept), prompt
+    assert len(prompt.splitlines()) == len(lines), "a value added a line break"
+    for line, (label, value) in zip(lines[1:], kept, strict=True):
+        head = f"- {label}: "
+        assert line.startswith(head), line
+        rendered = line.removeprefix(head)
+        if isinstance(value, list):
+            assert rendered == ", ".join(safety.shown(v) for v in value), line
+        else:
+            assert unquote(rendered) == value, line
+
+
+def _too_big(value: str | list[str]) -> bool:
+    if isinstance(value, str):
+        return len(value) > safety.MAX_SHOWN_CHARS
+    return len(value) > safety.MAX_SHOWN_ITEMS or any(_too_big(v) for v in value)
+
+
+# ---------- config validators ----------
+
+
+def check_base_url(value: str) -> None:
+    """Without the opt-in, only https://api.akahu.io (port 443 at most) is accepted."""
+    assert not config.custom_base_url_allowed(), "unset AKAHU_ALLOW_CUSTOM_BASE_URL first"
+    try:
+        cfg = config.AkahuConfig(base_url=value)
+    except ValidationError:
+        return
+    url = cfg.base_url
+    assert all(ch.isprintable() and not ch.isspace() for ch in url), url
+    assert "?" not in url, url
+    assert "#" not in url, url
+    assert not url.endswith("/"), url
+    parsed = urlsplit(url)
+    assert parsed.scheme == "https", url
+    assert parsed.hostname == config.AKAHU_API_HOST, url
+    assert parsed.port in {None, 443}, url
+    assert parsed.username is None, url
+    assert parsed.password is None, url
+
+
+def check_log_level(value: str) -> None:
+    try:
+        cfg = config.AkahuConfig(log_level=value)
+    except ValidationError:
+        return
+    assert cfg.log_level == value.strip().upper(), value
+
+
+def check_http_settings(allowed_hosts: str, path: str) -> None:
+    """Allowed hosts are plain host or host:port; the path is absolute."""
+    try:
+        cfg = config.McpHttpConfig(auth_mode="oauth", allowed_hosts=allowed_hosts, path=path)
+    except ValidationError:
+        return
+    assert cfg.path.startswith("/"), path
+    for entry in cfg.allowed_host_list:
+        assert entry.isascii(), entry
+        assert not any(ch in entry for ch in "/*@?#\\ \t"), entry
+        assert "://" not in entry, entry
+        port = _port_of(entry)
+        assert port is None or 1 <= port <= _MAX_PORT, entry
+
+
+def _port_of(entry: str) -> int | None:
+    after_host = entry.rsplit("]", 1)[1] if entry.startswith("[") else entry
+    if ":" not in after_host:
+        return None
+    return int(after_host.rsplit(":", 1)[1])
+
+
+def check_oauth_settings(
+    public_base_url: str, allowed_users: str, allowed_domains: str, redirect_uris: str
+) -> None:
+    """Accepted OAuth settings are an https base URL, real allowlists and safe redirects."""
+    try:
+        cfg = config.McpOAuthConfig(
+            google_client_id="client-id",
+            google_client_secret="client-secret",
+            public_base_url=public_base_url,
+            allowed_users=allowed_users,
+            allowed_domains=allowed_domains,
+            jwt_signing_key=SIGNING_KEY,
+            state_dir=STATE_DIR,
+            allowed_redirect_uris=redirect_uris,
+        )
+    except ValidationError:
+        return
+    base = urlsplit(cfg.public_base_url)
+    assert base.scheme == "https", cfg.public_base_url
+    assert base.netloc, cfg.public_base_url
+    assert "@" not in base.netloc, cfg.public_base_url
+    assert not base.query, cfg.public_base_url
+    assert not base.fragment, cfg.public_base_url
+    port = _port_of(base.netloc)
+    assert port is None or 1 <= port <= _MAX_PORT, cfg.public_base_url
+    assert cfg.allowed_user_set or cfg.allowed_domain_set
+    for email in cfg.allowed_user_set:
+        local, _, domain = email.partition("@")
+        assert local, email
+        assert domain, email
+    for domain in cfg.allowed_domain_set:
+        assert domain, cfg.allowed_domains
+        assert "@" not in domain, domain
+        assert "/" not in domain, domain
+    assert cfg.allowed_redirect_uri_list
+    for pattern in cfg.allowed_redirect_uri_list:
+        _check_redirect(pattern)
+
+
+def _check_redirect(pattern: str) -> None:
+    parsed = urlsplit(pattern)
+    assert "@" not in parsed.netloc, pattern
+    assert not parsed.query, pattern
+    assert not parsed.fragment, pattern
+    host = (parsed.hostname or "").lower()
+    assert host, pattern
+    assert "*" not in host, pattern
+    if parsed.scheme == "https":
+        assert parsed.path not in {"", "/"}, pattern
+        assert "*" not in parsed.path, pattern
+    else:
+        assert parsed.scheme == "http", pattern
+        assert host in _LOOPBACK, pattern

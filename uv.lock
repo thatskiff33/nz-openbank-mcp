@@ -105,6 +105,14 @@ wheels = [
 ]
 
 [[package]]
+name = "atheris"
+version = "3.1.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c3/ff/ae7a5bfe99033e510bea4ed09934e636d93777317a48147369bc0dc2b71f/atheris-3.1.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:315a0b5c819852b1ffe1ca72efc389c7724881f2c33e4aacb8c6bcec49bd5011", size = 36772569, upload-time = "2026-06-17T00:04:07.702Z" },
+]
+
+[[package]]
 name = "attrs"
 version = "26.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1129,6 +1137,7 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "atheris", marker = "python_full_version < '3.15' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "bandit" },
     { name = "mypy" },
     { name = "pip-audit" },
@@ -1142,6 +1151,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.14.2" },
+    { name = "atheris", marker = "python_full_version < '3.15' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'dev'", specifier = ">=3.1.0,<4" },
     { name = "authlib", specifier = ">=1.9.1" },
     { name = "bandit", marker = "extra == 'dev'", specifier = ">=1.9.4,<2" },
     { name = "certifi", specifier = ">=2026.10.18" },
