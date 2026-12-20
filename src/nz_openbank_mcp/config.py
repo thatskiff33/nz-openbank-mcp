@@ -91,7 +91,11 @@ def explicit_env_file() -> Path | None:
         if st.st_uid not in (0, os.getuid()):
             raise EnvFileError(f"{ENV_FILE_VAR} must be owned by root or the current user: {path}")
     try:
-        path.read_bytes().decode("utf-8")
+        raw_bytes = path.read_bytes()
+    except OSError:
+        raise EnvFileError(f"{ENV_FILE_VAR} cannot be read: {path}") from None
+    try:
+        raw_bytes.decode("utf-8")
     except UnicodeDecodeError:
         # The decode error quotes the offending bytes, which may be part of a token.
         raise EnvFileError(f"{ENV_FILE_VAR} is not valid UTF-8: {path}") from None

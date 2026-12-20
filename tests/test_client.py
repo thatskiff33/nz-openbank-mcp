@@ -10,7 +10,7 @@ import pytest
 import respx
 
 from nz_openbank_mcp.client import AkahuHTTPError
-from tests.conftest import load_fixture
+from tests.conftest import PRESENT_TOKEN_SENTINEL, assert_no_secret_slice, load_fixture
 
 # ----- auth + headers -----
 
@@ -35,7 +35,7 @@ def test_missing_credentials_refuses_client_init(
     from nz_openbank_mcp.safety import MissingCredentialsError
 
     monkeypatch.setenv(missing, "")
-    monkeypatch.setenv(present, "present-token-sentinel-7f3a")
+    monkeypatch.setenv(present, PRESENT_TOKEN_SENTINEL)
     # The message must say where tokens go, since the user sees it in their host.
     with pytest.raises(
         MissingCredentialsError, match=r"plugin settings.*extension settings"
@@ -44,7 +44,7 @@ def test_missing_credentials_refuses_client_init(
     message = str(excinfo.value)
     assert message.startswith(f"{missing} is not set, so the Akahu API cannot be called.")
     assert present not in message.split(".", maxsplit=1)[0]
-    assert "present-token-sentinel-7f3a" not in message
+    assert_no_secret_slice(PRESENT_TOKEN_SENTINEL, message)
 
 
 def test_path_segment_rejects_empty_value(fake_env: None) -> None:

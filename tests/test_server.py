@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +16,11 @@ from key_value.aio.stores.memory import MemoryStore
 from pydantic import SecretStr
 from starlette.testclient import TestClient
 
-from tests.conftest import STATE_DIR
+from tests.conftest import (
+    PRESENT_TOKEN_SENTINEL,
+    STATE_DIR,
+    assert_no_secret_slice,
+)
 
 BEARER = "http_token_test_0123456789abcdef0123"
 SIGNING_KEY = "jwt_signing_key_test_0123456789abcdef"
@@ -608,7 +614,7 @@ def test_startup_banner_warns_when_tokens_are_missing(
     from nz_openbank_mcp.server import log_startup_banner
 
     monkeypatch.delenv(missing)
-    monkeypatch.setenv(present, "present-token-sentinel-7f3a")
+    monkeypatch.setenv(present, PRESENT_TOKEN_SENTINEL)
     with caplog.at_level(logging.DEBUG):
         log_startup_banner()
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
@@ -619,8 +625,8 @@ def test_startup_banner_warns_when_tokens_are_missing(
     assert "environment" in warnings[0]
     # The token that is set must not reach any log record.
     for record in caplog.records:
-        assert "present-token-sentinel-7f3a" not in record.getMessage()
-    assert "present-token-sentinel-7f3a" not in caplog.text
+        assert_no_secret_slice(PRESENT_TOKEN_SENTINEL, record.getMessage())
+    assert_no_secret_slice(PRESENT_TOKEN_SENTINEL, caplog.text)
 
 
 def test_startup_banner_names_both_tokens_when_both_are_missing(
@@ -746,6 +752,29 @@ def test_main_reports_a_non_utf8_env_file_without_its_contents(
     assert "Zq7Sentinel" not in lines[0]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="mode 000 does not stop root, and Windows ignores POSIX modes",
+)
+def test_main_reports_an_unreadable_env_file_in_one_line(
+    fake_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / "server.env"
+    env_file.write_text("AKAHU_READ_ONLY=true\n")
+    env_file.chmod(0o000)
+    monkeypatch.setenv("AKAHU_ENV_FILE", str(env_file))
+
+    try:
+        lines = _exit_with_settings_error("main", capsys)
+    finally:
+        env_file.chmod(0o600)
+
+    assert lines == [f"nz-openbank-mcp: invalid setting: AKAHU_ENV_FILE cannot be read: {env_file}"]
+
+
 def test_main_keeps_a_quoted_value_on_one_line(
     fake_env: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -789,25 +818,27 @@ def test_http_main_reports_a_weak_bearer_token_without_its_value(
     ]
 
 
-SECRET_SENTINEL = "Zq7Sentinel"
-# 40 characters with 3 distinct ones: long enough, visible ASCII, low diversity.
-LOW_DIVERSITY_SENTINEL = "QZX" * 13 + "Q"
+# 40 characters with 9 distinct ones and no repeated 4-character run: long
+# enough and visible ASCII, but low diversity.
+LOW_DIVERSITY_SENTINEL = "KZYVWYVJYVWQKQPJYZKXQXQXWVKZXPZQZXVXQPZY"
+BEARER_WITH_SPACE = "EMZn9WtpwdQCHmhN k4NNYj4rNwWWqWnTzvuB"
+BEARER_NON_ASCII = "hzdwJTXTRaDhPJW2Cj\u00e95bk5ZDP8SXKfBxRBaf"
+GOOGLE_SECRET_SENTINEL = "wN4Eg4ZpckMefA9H2Tm6BCqd"
 
 
-def _bearer_low_entropy(monkeypatch: pytest.MonkeyPatch) -> None:
+def _bearer_low_entropy(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setenv("NZ_OPENBANK_MCP_BEARER_TOKEN", LOW_DIVERSITY_SENTINEL)
+    return LOW_DIVERSITY_SENTINEL
 
 
-def _bearer_with_space(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(
-        "NZ_OPENBANK_MCP_BEARER_TOKEN", f"{SECRET_SENTINEL} 0123456789abcdefghijklmn"
-    )
+def _bearer_with_space(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv("NZ_OPENBANK_MCP_BEARER_TOKEN", BEARER_WITH_SPACE)
+    return BEARER_WITH_SPACE
 
 
-def _bearer_non_ascii(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(
-        "NZ_OPENBANK_MCP_BEARER_TOKEN", f"{SECRET_SENTINEL}\u00e9123456789abcdefghijklmno"
-    )
+def _bearer_non_ascii(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv("NZ_OPENBANK_MCP_BEARER_TOKEN", BEARER_NON_ASCII)
+    return BEARER_NON_ASCII
 
 
 def _oauth(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -820,15 +851,17 @@ def _oauth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NZ_OPENBANK_MCP_STATE_DIR", STATE_DIR)
 
 
-def _jwt_low_diversity(monkeypatch: pytest.MonkeyPatch) -> None:
+def _jwt_low_diversity(monkeypatch: pytest.MonkeyPatch) -> str:
     _oauth(monkeypatch)
     monkeypatch.setenv("NZ_OPENBANK_MCP_JWT_SIGNING_KEY", LOW_DIVERSITY_SENTINEL)
+    return LOW_DIVERSITY_SENTINEL
 
 
-def _oauth_missing_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+def _oauth_missing_base_url(monkeypatch: pytest.MonkeyPatch) -> str:
     _oauth(monkeypatch)
-    monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", SECRET_SENTINEL)
+    monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", GOOGLE_SECRET_SENTINEL)
     monkeypatch.delenv("NZ_OPENBANK_MCP_PUBLIC_BASE_URL")
+    return GOOGLE_SECRET_SENTINEL
 
 
 @pytest.mark.parametrize(
@@ -849,16 +882,13 @@ def test_http_main_settings_errors_never_print_the_secret(
     setup: Any,
     expected: str,
 ) -> None:
-    setup(monkeypatch)
+    secret = setup(monkeypatch)
 
     lines = _exit_with_settings_error("http_main", capsys)
 
     assert len(lines) == 1
     assert expected in lines[0]
-    assert SECRET_SENTINEL not in lines[0]
-    assert LOW_DIVERSITY_SENTINEL not in lines[0]
-    # A shorter run of the sentinel would still be a leak of part of it.
-    assert "QZXQZX" not in lines[0]
+    assert_no_secret_slice(secret, lines[0])
 
 
 def test_http_main_reports_bad_oauth_settings_without_secrets(
