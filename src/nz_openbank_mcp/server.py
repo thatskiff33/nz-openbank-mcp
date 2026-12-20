@@ -25,6 +25,7 @@ from nz_openbank_mcp.config import (
     McpHttpConfig,
     McpOAuthConfig,
     get_config,
+    missing_tokens_phrase,
     settings_error_lines,
 )
 from nz_openbank_mcp.http_auth import (
@@ -153,7 +154,9 @@ def log_startup_banner() -> None:
     if not cfg.is_configured:
         # The server still starts so a host can list tools; each call fails until fixed.
         logger.warning(
-            "Akahu tokens are missing, so every tool call will fail. %s", AKAHU_CREDENTIALS_HELP
+            "%s, so every tool call will fail. %s",
+            missing_tokens_phrase(cfg.missing_tokens),
+            AKAHU_CREDENTIALS_HELP,
         )
     host = urlsplit(cfg.base_url).hostname
     if host != AKAHU_API_HOST:

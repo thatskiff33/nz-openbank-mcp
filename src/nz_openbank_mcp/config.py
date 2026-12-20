@@ -90,6 +90,11 @@ def explicit_env_file() -> Path | None:
             raise EnvFileError(f"{ENV_FILE_VAR} must not be writable by group or others: {path}")
         if st.st_uid not in (0, os.getuid()):
             raise EnvFileError(f"{ENV_FILE_VAR} must be owned by root or the current user: {path}")
+    try:
+        path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        # The decode error quotes the offending bytes, which may be part of a token.
+        raise EnvFileError(f"{ENV_FILE_VAR} is not valid UTF-8: {path}") from None
     return path
 
 
@@ -208,6 +213,18 @@ class AkahuConfig(_Settings):
         return self
 
     @property
+    def missing_tokens(self) -> list[str]:
+        """The token variables that are unset or empty, by name."""
+        return [
+            var
+            for var, token in (
+                ("AKAHU_APP_TOKEN", self.app_token),
+                ("AKAHU_USER_TOKEN", self.user_token),
+            )
+            if not token.get_secret_value()
+        ]
+
+    @property
     def is_configured(self) -> bool:
         """True iff both tokens are present (non-empty)."""
         return bool(self.app_token.get_secret_value()) and bool(self.user_token.get_secret_value())
@@ -225,6 +242,13 @@ def _one_line(message: str) -> str:
     # Messages can quote a path or list entry from the environment; a newline or
     # terminal escape in it must not split the line or reach the terminal raw.
     return "".join(ch if ch.isprintable() else "?" for ch in " ".join(message.split()))
+
+
+def missing_tokens_phrase(missing: list[str]) -> str:
+    """Name the unset token variables, for example "AKAHU_APP_TOKEN is not set"."""
+    if len(missing) == 1:
+        return f"{missing[0]} is not set"
+    return f"{' and '.join(missing)} are not set"
 
 
 def settings_error_lines(exc: ValidationError | EnvFileError) -> list[str]:

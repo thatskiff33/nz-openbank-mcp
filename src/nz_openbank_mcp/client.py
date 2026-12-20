@@ -34,7 +34,12 @@ import httpx
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ValidationError
 
-from nz_openbank_mcp.config import AKAHU_CREDENTIALS_HELP, AkahuConfig, get_config
+from nz_openbank_mcp.config import (
+    AKAHU_CREDENTIALS_HELP,
+    AkahuConfig,
+    get_config,
+    missing_tokens_phrase,
+)
 from nz_openbank_mcp.models import (
     Account,
     Me,
@@ -168,8 +173,8 @@ class AkahuClient:
         self.config = config or get_config()
         if not self.config.is_configured:
             raise MissingCredentialsError(
-                "Akahu tokens are missing, so the Akahu API cannot be called. "
-                + AKAHU_CREDENTIALS_HELP
+                f"{missing_tokens_phrase(self.config.missing_tokens)}, so the Akahu API "
+                f"cannot be called. {AKAHU_CREDENTIALS_HELP}"
             )
         self._client = httpx.AsyncClient(
             base_url=self.config.base_url,

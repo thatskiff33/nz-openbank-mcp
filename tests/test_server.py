@@ -550,20 +550,47 @@ def test_startup_banner_says_when_accounts_are_masked(
     assert "shown in full" not in blob
 
 
-@pytest.mark.parametrize("missing", ["AKAHU_APP_TOKEN", "AKAHU_USER_TOKEN"])
+@pytest.mark.parametrize(
+    ("missing", "present"),
+    [("AKAHU_APP_TOKEN", "AKAHU_USER_TOKEN"), ("AKAHU_USER_TOKEN", "AKAHU_APP_TOKEN")],
+)
 def test_startup_banner_warns_when_tokens_are_missing(
-    fake_env: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, missing: str
+    fake_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    missing: str,
+    present: str,
 ) -> None:
     from nz_openbank_mcp.server import log_startup_banner
 
     monkeypatch.delenv(missing)
-    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+    monkeypatch.setenv(present, "present-token-sentinel-7f3a")
+    with caplog.at_level(logging.DEBUG):
         log_startup_banner()
-    warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert "tokens are missing" in warnings[0]
+    assert warnings[0].startswith(f"{missing} is not set, so every tool call will fail.")
+    assert present not in warnings[0].split(".", maxsplit=1)[0]
     assert "plugin settings" in warnings[0]
     assert "environment" in warnings[0]
+    # The token that is set must not reach any log record.
+    for record in caplog.records:
+        assert "present-token-sentinel-7f3a" not in record.getMessage()
+    assert "present-token-sentinel-7f3a" not in caplog.text
+
+
+def test_startup_banner_names_both_tokens_when_both_are_missing(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from nz_openbank_mcp.server import log_startup_banner
+
+    monkeypatch.delenv("AKAHU_APP_TOKEN")
+    monkeypatch.setenv("AKAHU_USER_TOKEN", "")
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        log_startup_banner()
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("AKAHU_APP_TOKEN and AKAHU_USER_TOKEN are not set, so ")
 
 
 def test_startup_banner_does_not_warn_when_tokens_are_set(
@@ -656,6 +683,25 @@ def test_main_reports_a_bad_env_file_in_one_line(
     assert lines == ["nz-openbank-mcp: invalid setting: AKAHU_ENV_FILE must be an absolute path"]
 
 
+def test_main_reports_a_non_utf8_env_file_without_its_contents(
+    fake_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / "server.env"
+    env_file.write_bytes(b"AKAHU_USER_TOKEN=Zq7Sentinel\xff\xfe\n")
+    env_file.chmod(0o600)
+    monkeypatch.setenv("AKAHU_ENV_FILE", str(env_file))
+
+    lines = _exit_with_settings_error("main", capsys)
+
+    assert lines == [
+        f"nz-openbank-mcp: invalid setting: AKAHU_ENV_FILE is not valid UTF-8: {env_file}"
+    ]
+    assert "Zq7Sentinel" not in lines[0]
+
+
 def test_main_keeps_a_quoted_value_on_one_line(
     fake_env: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -697,6 +743,78 @@ def test_http_main_reports_a_weak_bearer_token_without_its_value(
         "nz-openbank-mcp-http: invalid setting: NZ_OPENBANK_MCP_BEARER_TOKEN must be at "
         "least 32 characters"
     ]
+
+
+SECRET_SENTINEL = "Zq7Sentinel"
+# 40 characters with 3 distinct ones: long enough, visible ASCII, low diversity.
+LOW_DIVERSITY_SENTINEL = "QZX" * 13 + "Q"
+
+
+def _bearer_low_entropy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NZ_OPENBANK_MCP_BEARER_TOKEN", LOW_DIVERSITY_SENTINEL)
+
+
+def _bearer_with_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "NZ_OPENBANK_MCP_BEARER_TOKEN", f"{SECRET_SENTINEL} 0123456789abcdefghijklmn"
+    )
+
+
+def _bearer_non_ascii(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "NZ_OPENBANK_MCP_BEARER_TOKEN", f"{SECRET_SENTINEL}\u00e9123456789abcdefghijklmno"
+    )
+
+
+def _oauth(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NZ_OPENBANK_MCP_AUTH_MODE", "oauth")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_ID", "google-client")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", "google-secret-value")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_PUBLIC_BASE_URL", "https://mcp.example.com/mcp")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_ALLOWED_USERS", "owner@example.com")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_JWT_SIGNING_KEY", SIGNING_KEY)
+    monkeypatch.setenv("NZ_OPENBANK_MCP_STATE_DIR", STATE_DIR)
+
+
+def _jwt_low_diversity(monkeypatch: pytest.MonkeyPatch) -> None:
+    _oauth(monkeypatch)
+    monkeypatch.setenv("NZ_OPENBANK_MCP_JWT_SIGNING_KEY", LOW_DIVERSITY_SENTINEL)
+
+
+def _oauth_missing_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    _oauth(monkeypatch)
+    monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", SECRET_SENTINEL)
+    monkeypatch.delenv("NZ_OPENBANK_MCP_PUBLIC_BASE_URL")
+
+
+@pytest.mark.parametrize(
+    ("setup", "expected"),
+    [
+        (_bearer_low_entropy, "NZ_OPENBANK_MCP_BEARER_TOKEN looks low-entropy"),
+        (_bearer_with_space, "NZ_OPENBANK_MCP_BEARER_TOKEN must be visible ASCII"),
+        (_bearer_non_ascii, "NZ_OPENBANK_MCP_BEARER_TOKEN must be visible ASCII"),
+        (_jwt_low_diversity, "NZ_OPENBANK_MCP_JWT_SIGNING_KEY looks low-entropy"),
+        (_oauth_missing_base_url, "NZ_OPENBANK_MCP_PUBLIC_BASE_URL is required"),
+    ],
+    ids=["bearer-low-entropy", "bearer-space", "bearer-non-ascii", "jwt-low-diversity", "oauth"],
+)
+def test_http_main_settings_errors_never_print_the_secret(
+    fake_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    setup: Any,
+    expected: str,
+) -> None:
+    setup(monkeypatch)
+
+    lines = _exit_with_settings_error("http_main", capsys)
+
+    assert len(lines) == 1
+    assert expected in lines[0]
+    assert SECRET_SENTINEL not in lines[0]
+    assert LOW_DIVERSITY_SENTINEL not in lines[0]
+    # A shorter run of the sentinel would still be a leak of part of it.
+    assert "QZXQZX" not in lines[0]
 
 
 def test_http_main_reports_bad_oauth_settings_without_secrets(
