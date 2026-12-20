@@ -13,6 +13,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Other changes
 
 - `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` allows rotating the state encryption key with an overlap: the server still decrypts entries written under the previous key and writes only with the current one.
+- The minimum `dnspython` is now 2.9.2, which keeps a release with a known
+  vulnerability out of plugin, Desktop Extension and `uvx` launches.
 
 ## 0.1.8 - 2026-11-07
 
