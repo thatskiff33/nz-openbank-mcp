@@ -724,6 +724,59 @@ RELEASE_PARSER_FAULTS = [
     ),
 ]
 
+SIGN_CONTENTS = "      contents: read\n      id-token: write # keyless"
+WORKFLOW_PERMISSIONS = "permissions:\n  contents: read\n\n"
+COSIGN_DOWNLOAD = '          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"'
+
+# YAML spellings the text checks would otherwise misread.
+RELEASE_PARSER_FAULTS += [
+    pytest.param(
+        [(GITHUB_RELEASE_PERMISSIONS, GITHUB_RELEASE_PERMISSIONS + "      'id-token': write\n")],
+        "must not use quoted keys",
+        id="quoted-id-token-key",
+    ),
+    pytest.param(
+        [(SIGN_CONTENTS, '      "contents": write\n      id-token: write # keyless')],
+        "must not use quoted keys",
+        id="quoted-contents-key",
+    ),
+    pytest.param(
+        [(SIGN_CONTENTS, "      contents: !!str write\n      id-token: write # keyless")],
+        "must not use YAML tags, anchors or aliases",
+        id="yaml-tag",
+    ),
+    pytest.param(
+        [(GITHUB_RELEASE_PERMISSIONS, GITHUB_RELEASE_PERMISSIONS + "      id-token : write\n")],
+        "must not use a space before a key's colon",
+        id="space-before-colon",
+    ),
+    pytest.param(
+        [(WORKFLOW_PERMISSIONS, "permissions:\n  contents: read\n\n  id-token: write\n\n")],
+        "workflow-level permissions must be exactly contents: read",
+        id="workflow-permission-after-blank-line",
+    ),
+    pytest.param(
+        [(WORKFLOW_PERMISSIONS, "permissions:\n  contents: read\n# note\n  id-token: write\n\n")],
+        "workflow-level permissions must be exactly contents: read",
+        id="workflow-permission-after-comment-line",
+    ),
+    pytest.param(
+        [(COSIGN_DOWNLOAD, "          set -u +e\n" + COSIGN_DOWNLOAD)],
+        "sign must not turn off set -e",
+        id="set-minus-u-plus-e",
+    ),
+    pytest.param(
+        [(COSIGN_DOWNLOAD, "          set +eu\n" + COSIGN_DOWNLOAD)],
+        "sign must not turn off set -e",
+        id="set-plus-eu",
+    ),
+    pytest.param(
+        [(COSIGN_DOWNLOAD, "          true; set +e\n" + COSIGN_DOWNLOAD)],
+        "sign must not turn off set -e",
+        id="set-plus-e-after-separator",
+    ),
+]
+
 
 @pytest.mark.parametrize(("edits", "message"), RELEASE_PARSER_FAULTS)
 def test_release_signing_guards_resist_parser_tricks(
@@ -738,3 +791,14 @@ def test_release_signing_guards_resist_parser_tricks(
     result = _check(checkout)
     assert result.returncode == 1
     assert message in result.stderr
+
+
+def test_comment_after_workflow_permissions_is_allowed(checkout: Path) -> None:
+    path = checkout / ".github/workflows/release.yml"
+    text = path.read_text(encoding="utf-8")
+    assert text.count(WORKFLOW_PERMISSIONS) == 1
+    path.write_text(
+        text.replace(WORKFLOW_PERMISSIONS, "permissions:\n  contents: read\n  # read only\n\n"),
+        encoding="utf-8",
+    )
+    assert _check(checkout).returncode == 0

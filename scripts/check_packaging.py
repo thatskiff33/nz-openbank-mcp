@@ -467,9 +467,9 @@ def workflow_jobs(text: str) -> dict[str, str]:
     return jobs
 
 
-# Conditions that would let a signing or release step be skipped or its failure ignored.
 WRITE = r"^\s+{}:\s*['\"]?write\b"
 
+# Conditions that would let a signing or release step be skipped or its failure ignored.
 SKIP_CONDITION = re.compile(r"^\s*(?:-\s+)?if:.*\b(?:always|failure|cancelled|false)\b.*$", re.M)
 
 SIGN_NEEDLES = (
@@ -504,8 +504,20 @@ def check_release_signing() -> None:
     if not re.search(r"COSIGN_SHA256: [0-9a-f]{64}\n", release):
         fail(f"{rel}: COSIGN_SHA256 must pin the cosign binary's SHA-256")
 
+    # The guards read the text, so keys must be written one plain way: no quoted
+    # or spaced keys, complex keys, tags, anchors or aliases.
+    for pattern, what in (
+        (r"^\s*(?:-\s+)?['\"][^'\"\n]*['\"]\s*:", "quoted keys"),
+        (r"^\s*(?:-\s+)?[A-Za-z0-9_-]+[ \t]+:(?:\s|$)", "a space before a key's colon"),
+        (r"^\s*\?(?:\s|$)", "complex keys"),
+        (r"!!|(?:^|\s)[&*][A-Za-z0-9_-]+(?:\s|$)", "YAML tags, anchors or aliases"),
+    ):
+        if re.search(pattern, release, re.M):
+            fail(f"{rel}: must not use {what}")
     header = release.split("\njobs:\n", 1)[0]
-    if not re.search(r"^permissions:\n  contents: read\n(?!  )", header, re.M):
+    if not re.search(
+        r"^permissions:\n  contents: read\n(?!(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]+[^\s#])", header, re.M
+    ):
         fail(f"{rel}: workflow-level permissions must be exactly contents: read")
     jobs = workflow_jobs(release)
     for name, block in jobs.items():
@@ -542,7 +554,7 @@ def check_release_signing() -> None:
                     f"{rel}: {name} must have no condition but if: inputs.publish"
                     f" ({line.strip()!r})"
                 )
-        if re.search(r"^\s*set\s+(?:\+[a-z]*e|\+o\s+errexit)", block, re.M):
+        if re.search(r"\bset\b[^\n]*\s\+(?:[a-z]*e[a-z]*|o\s+errexit)\b", block):
             fail(f"{rel}: {name} must not turn off set -e")
         if re.search(r"^\s*(?:-\s+)?shell\s*:", block, re.M):
             fail(f"{rel}: {name} must not override the step shell")
