@@ -164,10 +164,9 @@ The HTTP entrypoint adds two settings classes, read only by `http_main`:
   `NZ_OPENBANK_MCP_ALLOWED_USERS` and `_ALLOWED_DOMAINS` (Google-verified
   email, hosted-domain checked), `NZ_OPENBANK_MCP_JWT_SIGNING_KEY` (signs
   issued tokens), `NZ_OPENBANK_MCP_STATE_DIR` (durable client and token
-  storage), `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` (encrypts that storage;
-  unset falls back to the signing key with a startup warning),
-  `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` (still decrypted, never
-  written, for rotation) and `NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS`
+  storage), `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` (required; encrypts that
+  storage), `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` (for rotation:
+  startup re-encrypts every entry it decrypts with the current key) and `NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS`
   (replaces the default redirect URI list).
 
 `.env.example` lists every setting; `docs/public-https-streamable-http.md`

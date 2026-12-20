@@ -393,7 +393,7 @@ class McpOAuthConfig(_Settings):
             "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY",
             "OPENBANK_MCP_STATE_ENCRYPTION_KEY",
         ),
-        description="Key that encrypts the state directory; falls back to the signing key",
+        description="Key that encrypts the state directory",
     )
     state_encryption_key_previous: SecretStr = Field(
         default=SecretStr(""),
@@ -496,19 +496,20 @@ class McpOAuthConfig(_Settings):
     def _check_state_encryption_keys(self, signing_key: str) -> None:
         current = self.state_encryption_key.get_secret_value().strip()
         previous = self.state_encryption_key_previous.get_secret_value().strip()
-        if current:
-            _check_key("NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY", current)
-            if current == signing_key:
-                raise ValueError(
-                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY must differ from "
-                    f"NZ_OPENBANK_MCP_JWT_SIGNING_KEY. {KEYGEN_HINT}"
-                )
+        if not current:
+            raise ValueError(
+                "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY is required for HTTP oauth mode. "
+                f"{KEYGEN_HINT} To keep existing sign-ins when upgrading, also set "
+                "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS to the current "
+                "NZ_OPENBANK_MCP_JWT_SIGNING_KEY; see Upgrading in CHANGELOG.md."
+            )
+        _check_key("NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY", current)
+        if current == signing_key:
+            raise ValueError(
+                "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY must differ from "
+                f"NZ_OPENBANK_MCP_JWT_SIGNING_KEY. {KEYGEN_HINT}"
+            )
         if previous:
-            if not current:
-                raise ValueError(
-                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS needs "
-                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY to be set"
-                )
             _check_key("NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS", previous)
             if previous == current:
                 raise ValueError(
@@ -517,16 +518,10 @@ class McpOAuthConfig(_Settings):
                 )
 
     @property
-    def state_key_falls_back(self) -> bool:
-        """True when the state directory is encrypted with the signing key."""
-        return not self.state_encryption_key.get_secret_value().strip()
-
-    @property
     def state_encryption_keys(self) -> list[str]:
         """State encryption keys, newest first: writes use the first, reads try each."""
         keys = [
-            self.state_encryption_key.get_secret_value().strip()
-            or self.jwt_signing_key.get_secret_value().strip(),
+            self.state_encryption_key.get_secret_value().strip(),
             self.state_encryption_key_previous.get_secret_value().strip(),
         ]
         return [key for key in keys if key]

@@ -209,16 +209,12 @@ verified.
 
 Use this when `NZ_OPENBANK_MCP_JWT_SIGNING_KEY` is exposed or intentionally
 rotated. Every token the server has issued stops working, so each connector
-signs in again. Stored state stays readable as long as
-`NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` is set.
+signs in again. Stored state stays readable, because
+`NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` encrypts it.
 
-If `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` is not set (the startup log warns
-about this), the signing key also encrypts the state directory. Move to a
-separate state encryption key first (below), then rotate the signing key. If
-the signing key was exposed while it encrypted the state, do not carry it over
-as `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`: set a new state
-encryption key and follow "Rotate OAuth state encryption key after exposure"
-below.
+If the old signing key is still set as
+`NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` from an upgrade, finish that
+first (below), so the state no longer depends on it.
 
 1. Generate a new key:
 
@@ -236,22 +232,25 @@ below.
 
 ## Move To A Separate State Encryption Key
 
-Older deployments encrypt `/var/lib/nz-openbank-http/oauth-proxy` with the
-signing key. The server keeps doing so, with a startup warning, until
-`NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` is set. This keeps existing sessions:
+Releases before `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` existed encrypted
+`/var/lib/nz-openbank-http/oauth-proxy` with a key derived from the signing
+key. OAuth mode now refuses to start until the state encryption key is set.
+To upgrade and keep existing sessions:
 
 1. Generate a new key with `openssl rand -base64 48`.
 2. With `sudoedit /etc/nz-openbank-mcp/nz-openbank-http.env`, set
    `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to the new key and
    `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` to the current value of
    `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`. Leave the signing key unchanged.
-3. Restart `nz-openbank-http.service` and confirm the warning is gone and a
-   connector still works.
-4. Finish as in step 4 of the routine rotation below.
+3. Restart `nz-openbank-http.service`. The startup log reports how many
+   entries it re-encrypted with the new key. Confirm a connector still works.
+4. After that one restart, remove
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart again.
 
-To skip the overlap instead, set only `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`,
-remove `/var/lib/nz-openbank-http/oauth-proxy` while the service is stopped,
-and reconnect each connector.
+If the signing key has been exposed, do not carry it over as the previous key.
+Set only `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`, follow "Rotate OAuth state
+encryption key after exposure" below from step 4, then rotate the signing key
+(above).
 
 ## Rotate OAuth State Encryption Key
 
@@ -260,9 +259,10 @@ authorization codes, token mappings and the upstream Google access and refresh
 tokens, all encrypted with a key derived from
 `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`. Anyone holding that key and a copy of
 the directory (including backups) can decrypt them. The server also decrypts
-with `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` when it is set, but writes
-only with the current key. Entries neither key decrypts are read as misses, so
-the affected connector registers again and signs in again.
+with `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` when it is set, and at
+startup re-encrypts every entry that key decrypts with the current key. Entries
+neither key decrypts are read as misses, so the affected connector registers
+and signs in again; each startup logs a warning with their number.
 
 Routine rotation, which keeps sessions:
 
@@ -271,13 +271,10 @@ Routine rotation, which keeps sessions:
    value of `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to
    `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and set
    `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to the new key.
-3. Restart `nz-openbank-http.service` and confirm a connector still works.
-4. Later, remove `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart.
-   Entries are re-encrypted only when the server writes them again (for
-   example on a token refresh). Any entry still under the previous key then
-   reads as a miss, and that connector registers and signs in again. Keep the
-   previous key until entries written before step 3 have been rewritten or
-   have expired, bearing in mind that it remains a live secret until removed.
+3. Restart `nz-openbank-http.service`. The startup log reports how many
+   entries it re-encrypted with the new key. Confirm a connector still works.
+4. After one restart that logs the rotation, remove
+   `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart.
 
 Rotate OAuth state encryption key after exposure:
 

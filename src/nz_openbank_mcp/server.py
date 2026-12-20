@@ -22,6 +22,7 @@ from nz_openbank_mcp.http_auth import (
     DurableOAuthStorage,
     StaticBearerAuthProvider,
     durable_client_storage,
+    rotate_state_entries,
 )
 from nz_openbank_mcp.safety import bypass_eligible_tools
 from nz_openbank_mcp.tools import accounts, identity, transactions
@@ -91,6 +92,25 @@ def build_server(
     return mcp
 
 
+def _rotate_state(state_dir: Path, keys: list[str]) -> None:
+    rotation = rotate_state_entries(state_dir, keys)
+    if len(keys) > 1:
+        logger.info(
+            "State key rotation: re-encrypted %d entries in NZ_OPENBANK_MCP_STATE_DIR with "
+            "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY; %d were already current. "
+            "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS can now be removed.",
+            rotation.rotated,
+            rotation.current,
+        )
+    if rotation.undecryptable:
+        logger.warning(
+            "%d entries in NZ_OPENBANK_MCP_STATE_DIR could not be decrypted with the "
+            "configured keys. They read as missing, so the clients they belong to must "
+            "register and sign in again.",
+            rotation.undecryptable,
+        )
+
+
 def build_http_server(
     http_cfg: McpHttpConfig,
     oauth_cfg: McpOAuthConfig | None = None,
@@ -102,15 +122,10 @@ def build_http_server(
             oauth_cfg = McpOAuthConfig()
         signing_key = oauth_cfg.jwt_signing_key.get_secret_value().strip()
         if oauth_client_storage is None:
-            if oauth_cfg.state_key_falls_back:
-                logger.warning(
-                    "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY is not set, so the state directory "
-                    "is encrypted with NZ_OPENBANK_MCP_JWT_SIGNING_KEY. Set a separate key; "
-                    "see docs/secrets-operations.md to keep existing sessions."
-                )
-            oauth_client_storage = durable_client_storage(
-                Path(oauth_cfg.state_dir), oauth_cfg.state_encryption_keys
-            )
+            state_dir = Path(oauth_cfg.state_dir)
+            keys = oauth_cfg.state_encryption_keys
+            oauth_client_storage = durable_client_storage(state_dir, keys)
+            _rotate_state(state_dir, keys)
         auth: AuthProvider = AllowlistedGoogleOAuthProvider(
             client_id=oauth_cfg.google_client_id,
             client_secret=oauth_cfg.google_client_secret.get_secret_value(),

@@ -8,11 +8,17 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Upgrading
 
-- **HTTP OAuth mode: set a separate state encryption key.** The new `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` encrypts the OAuth state directory, so the JWT signing key no longer protects the stored Google refresh tokens. Generate it with `openssl rand -base64 48`; it must differ from the signing key. Until it is set, the server keeps encrypting the state with the signing key and logs a warning at startup, so upgrading signs no one out. To move across without signing anyone out, set the new key and set `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` to the current signing key; [Secrets operations](docs/secrets-operations.md) has the steps.
+- **Breaking: HTTP OAuth mode needs `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`.** It encrypts the OAuth state directory, which the JWT signing key used to do, so a leaked signing key alone no longer decrypts the stored Google refresh tokens and the two keys rotate independently. OAuth mode refuses to start without it. To upgrade and keep existing sessions:
+  1. Generate a key with `openssl rand -base64 48`; it must differ from the signing key.
+  2. Set `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to it, and set `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` to the current `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`.
+  3. Restart. The startup log reports how many stored entries were re-encrypted with the new key.
+  4. After that one restart, remove `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart again.
+
+  [Secrets operations](docs/secrets-operations.md) has the same steps. Bearer mode and stdio need no change.
 
 ### Other changes
 
-- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` allows rotating the state encryption key with an overlap: the server still decrypts entries written under the previous key and writes only with the current one.
+- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` rotates the state encryption key without signing anyone out: at startup the server re-encrypts every stored entry that key decrypts with the current key. Each OAuth startup also warns with the number of stored entries that no configured key decrypts.
 - The minimum `dnspython` is now 2.9.2, which keeps a release with a known
   vulnerability out of plugin, Desktop Extension and `uvx` launches.
 

@@ -88,19 +88,20 @@ OAuth mode refuses to start without these:
   `nz-openbank-http.service` sets it to `/var/lib/nz-openbank-http` and creates
   that directory via `StateDirectory=`; the server keeps its `oauth-proxy/`
   subdirectory at mode 0700 and deletes expired entries hourly.
-
-Strongly recommended:
-
 - `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`: encrypts everything in the state
   directory. Same length and character rules as the signing key, and it must
-  differ from it. Generate it separately with `openssl rand -base64 48`. When
-  it is unset, the server encrypts the state with the signing key and logs a
-  warning at startup.
-- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`: set only while rotating the
-  state encryption key. The server still decrypts entries written under it but
-  writes only with the current key. It needs
-  `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to be set.
-  [Secrets operations](secrets-operations.md) has the rotation steps.
+  differ from it. Generate it separately with `openssl rand -base64 48`.
+
+Set only while rotating:
+
+- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`: the former state encryption
+  key. At startup the server re-encrypts every entry this key decrypts with the
+  current key and logs how many it moved, so it can be removed after that
+  restart. [Secrets operations](secrets-operations.md) has the rotation steps.
+
+At every OAuth startup the server also logs a warning with the number of
+stored entries that none of the configured keys decrypts. Those read as
+missing, so their clients register and sign in again.
 
 Allowlist semantics:
 

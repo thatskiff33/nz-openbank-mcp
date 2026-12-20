@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import hmac
+import json
+import os
+import stat
+import tempfile
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlparse
 
-from cryptography.fernet import Fernet, MultiFernet
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from fastmcp.server.auth import AccessToken as FastMCPAccessToken
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.auth.jwt_issuer import derive_jwt_key
@@ -27,6 +34,9 @@ from pydantic import SecretStr
 from starlette.routing import Route
 
 GOOGLE_OAUTH_SCOPES = ["openid", "email", "profile"]
+# Unchanged from when the signing key encrypted the state directory, so that key
+# still works as a previous key while migrating to a separate one.
+STATE_STORAGE_SALT = "nz-openbank-mcp-oauth-storage"
 
 
 class StaticBearerAuthProvider(AuthProvider):
@@ -87,13 +97,83 @@ def durable_client_storage(state_dir: Path, keys: Sequence[str]) -> DurableOAuth
         raise ValueError(
             f"NZ_OPENBANK_MCP_STATE_DIR is not writable: {state_dir} ({exc.strerror})"
         ) from exc
-    # The salt is unchanged from when the signing key encrypted this store, so
-    # that key works as a previous key while migrating to a separate one.
-    fernets = [
-        Fernet(key=derive_jwt_key(low_entropy_material=key, salt="nz-openbank-mcp-oauth-storage"))
+    return DurableOAuthStorage(store, MultiFernet(_state_fernets(keys)))
+
+
+def _state_fernets(keys: Sequence[str]) -> list[Fernet]:
+    # A str is a Sequence[str] too, and would make one key per character.
+    if isinstance(keys, str):
+        raise TypeError("keys must be a list of keys, not a single str")
+    return [
+        Fernet(key=derive_jwt_key(low_entropy_material=key, salt=STATE_STORAGE_SALT))
         for key in keys
     ]
-    return DurableOAuthStorage(store, MultiFernet(fernets))
+
+
+@dataclass(frozen=True)
+class StateRotation:
+    """Counts from one pass over the state directory."""
+
+    rotated: int
+    current: int
+    undecryptable: int
+
+
+def rotate_state_entries(state_dir: Path, keys: Sequence[str]) -> StateRotation:
+    """Re-encrypt every stored entry under the first of keys.
+
+    FileTreeStore cannot list its keys, so this walks the entry files. Entries
+    the first key already decrypts are left alone, entries only an older key
+    decrypts are re-encrypted in place, and entries no key decrypts are counted
+    and left alone. Only the encrypted payload changes; expiry and the other
+    fields are kept.
+    """
+    fernets = _state_fernets(keys)
+    newest = fernets[0]
+    every_key = MultiFernet(fernets)
+    rotated = current = undecryptable = 0
+    for path in sorted((state_dir / "oauth-proxy").rglob("*.json")):
+        if path.name.endswith("-info.json"):
+            continue
+        try:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+            value = entry["value"]
+            token = base64.b64decode(value["__encrypted_data__"], validate=True)
+        except ValueError, KeyError, TypeError:
+            undecryptable += 1
+            continue
+        try:
+            newest.decrypt(token)
+        except InvalidToken:
+            pass
+        else:
+            current += 1
+            continue
+        try:
+            value["__encrypted_data__"] = base64.b64encode(every_key.rotate(token)).decode("ascii")
+        except InvalidToken:
+            undecryptable += 1
+            continue
+        _replace_file(path, json.dumps(entry))
+        rotated += 1
+    return StateRotation(rotated=rotated, current=current, undecryptable=undecryptable)
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Write text over path atomically, keeping its permission bits."""
+    mode = stat.S_IMODE(path.stat().st_mode)
+    fd, temp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, mode)
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
 
 
 class AllowlistedGoogleOAuthProvider(GoogleProvider):
