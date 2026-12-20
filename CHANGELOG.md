@@ -9,10 +9,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - Consent prompts refuse a list argument with more than 20 items (name-check
   `initials`, support-ticket `fields`) before asking, so every item can be
   read before approving.
-- On 2026-07-28 connections, pending confirmations are held per caller (the
-  OAuth client and signed-in user over HTTP), at most 16 each. One session
-  asking repeatedly no longer evicts another user's pending confirmation, and
-  a confirmation issued to one caller cannot be answered by another.
+- On 2026-07-28 connections, pending confirmations are held per caller, at
+  most 16 each. The caller is the signed-in Google account in OAuth mode;
+  everyone holding the bearer token is one caller in bearer mode; one caller
+  on stdio. One caller asking repeatedly no longer evicts another caller's
+  pending confirmation, and a confirmation issued to one caller cannot be
+  answered by another.
+- The minimum `dnspython` is now 2.9.2, which keeps a release with a known
+  vulnerability out of plugin, Desktop Extension and `uvx` launches.
 
 ## 0.1.8 - 2026-11-07
 
