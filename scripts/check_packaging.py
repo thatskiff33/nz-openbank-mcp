@@ -452,6 +452,129 @@ def check_npm_node_pin() -> None:
         fail(f".github/workflows/ci.yml: the npm publish dry run must use Node {pin[1]}")
 
 
+def workflow_jobs(text: str) -> dict[str, str]:
+    """Split a workflow into its jobs' text, keyed by job id (two-space keys under jobs:)."""
+    body = text.split("\njobs:\n", 1)[-1]
+    jobs: dict[str, str] = {}
+    name = ""
+    for line in body.splitlines(keepends=True):
+        key = re.match(r"  ([A-Za-z0-9_-]+):\s*$", line)
+        if key:
+            name = key[1]
+            jobs[name] = ""
+        elif name:
+            jobs[name] += line
+    return jobs
+
+
+WRITE = r"^\s+{}:\s*['\"]?write\b"
+
+# Conditions that would let a signing or release step be skipped or its failure ignored.
+SKIP_CONDITION = re.compile(r"^\s*(?:-\s+)?if:.*\b(?:always|failure|cancelled|false)\b.*$", re.M)
+
+SIGN_NEEDLES = (
+    'echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum --check --strict\n',
+    "CERT_ISSUER: https://token.actions.githubusercontent.com\n",
+    "CERT_IDENTITY: https://github.com/thatskiff33/nz-openbank-mcp/.github/workflows/"
+    "release.yml@${{ github.ref }}\n",
+    'cosign sign-blob --yes --bundle "signatures/$name.sigstore.json" "$file"\n',
+    'cosign verify-blob --bundle "signatures/$name.sigstore.json" \\\n',
+    '--certificate-oidc-issuer "$CERT_ISSUER" --certificate-identity "$CERT_IDENTITY" "$file"\n',
+    "subject-path: dist/*\n",
+)
+
+RELEASE_NEEDLES = (
+    "MANIFEST: ${{ needs.sign.outputs.manifest }}\n",
+    'sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"\n',
+    'gh release create "$GITHUB_REF_NAME" dist/* signatures/*',
+    "--verify-tag --draft",
+)
+
+
+def check_release_signing() -> None:
+    """The release signs and attests every file it attaches, with a pinned cosign.
+
+    The job holding the OIDC token never holds repository write access, and
+    neither the signing nor the release job can skip a step or ignore a failure.
+    """
+    rel = ".github/workflows/release.yml"
+    release = (ROOT / rel).read_text(encoding="utf-8")
+    if not re.search(r'COSIGN_VERSION: "[0-9]+\.[0-9]+\.[0-9]+"', release):
+        fail(f"{rel}: COSIGN_VERSION must pin an exact cosign version")
+    if not re.search(r"COSIGN_SHA256: [0-9a-f]{64}\n", release):
+        fail(f"{rel}: COSIGN_SHA256 must pin the cosign binary's SHA-256")
+
+    # The guards read the text, so keys must be written one plain way: no quoted
+    # or spaced keys, complex keys, tags, anchors or aliases.
+    for pattern, what in (
+        (r"^\s*(?:-\s+)?['\"][^'\"\n]*['\"]\s*:", "quoted keys"),
+        (r"^\s*(?:-\s+)?[A-Za-z0-9_-]+[ \t]+:(?:\s|$)", "a space before a key's colon"),
+        (r"^\s*\?(?:\s|$)", "complex keys"),
+        (r"!!|(?:^|\s)[&*][A-Za-z0-9_-]+(?:\s|$)", "YAML tags, anchors or aliases"),
+    ):
+        if re.search(pattern, release, re.M):
+            fail(f"{rel}: must not use {what}")
+    header = release.split("\njobs:\n", 1)[0]
+    if not re.search(
+        r"^permissions:\n  contents: read\n(?!(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]+[^\s#])", header, re.M
+    ):
+        fail(f"{rel}: workflow-level permissions must be exactly contents: read")
+    jobs = workflow_jobs(release)
+    for name, block in jobs.items():
+        if re.search(r"^\s+permissions:[ \t]*[^\s#]", block, re.M):
+            fail(f"{rel}: job {name} must list permissions one per line")
+        if re.search(WRITE.format("id-token"), block, re.M) and re.search(
+            WRITE.format("contents"), block, re.M
+        ):
+            fail(f"{rel}: job {name} must not hold both id-token: write and contents: write")
+    sign = jobs.get("sign")
+    github_release = jobs.get("github-release")
+    if sign is None or github_release is None:
+        fail(f"{rel}: must have a sign job and a github-release job")
+        return
+
+    if re.search(WRITE.format("contents"), sign, re.M):
+        fail(f"{rel}: sign must not have contents: write")
+    if not re.search(r"^    if: inputs\.publish\s*$", sign, re.M):
+        fail(f"{rel}: sign must run only with if: inputs.publish")
+    for perm in ("id-token", "attestations"):
+        if re.search(rf"^\s+{perm}:", github_release, re.M):
+            fail(f"{rel}: github-release must not have the {perm} permission")
+    needs = re.search(r"^    needs:\s*\[([^\]]*)\]", github_release, re.M)
+    if not needs or "sign" not in [n.strip() for n in needs[1].split(",")]:
+        fail(f"{rel}: github-release must need sign")
+
+    for name, block, needles in (
+        ("sign", sign, SIGN_NEEDLES),
+        ("github-release", github_release, RELEASE_NEEDLES),
+    ):
+        for line in re.findall(r"^\s*(?:-\s+)?['\"]?if['\"]?\s*:.*$", block, re.M):
+            if line != "    if: inputs.publish":
+                fail(
+                    f"{rel}: {name} must have no condition but if: inputs.publish"
+                    f" ({line.strip()!r})"
+                )
+        if re.search(r"\bset\b[^\n]*\s\+(?:[a-z]*e[a-z]*|o\s+errexit)\b", block):
+            fail(f"{rel}: {name} must not turn off set -e")
+        if re.search(r"^\s*(?:-\s+)?shell\s*:", block, re.M):
+            fail(f"{rel}: {name} must not override the step shell")
+        # Needles must be in the YAML or the scripts, not in a comment.
+        code = "".join(
+            re.sub(r"[ \t]+#.*", "", text)
+            for text in block.splitlines(keepends=True)
+            if not text.lstrip().startswith("#")
+        )
+        if "write-all" in code:
+            fail(f"{rel}: {name} must not use write-all")
+        if "continue-on-error" in code:
+            fail(f"{rel}: {name} must not use continue-on-error")
+        for condition in SKIP_CONDITION.findall(code):
+            fail(f"{rel}: {name} must not run on the condition {condition.strip()!r}")
+        for needle in needles:
+            if needle not in code:
+                fail(f"{rel}: {name} must contain {needle!r}")
+
+
 def check_claude_marketplace() -> None:
     rel = ".claude-plugin/marketplace.json"
     marketplace = load(rel)
@@ -514,6 +637,7 @@ def main(argv: list[str] | None = None) -> int:
     check_registry(version, set(user_config))
     check_npm(version)
     check_npm_node_pin()
+    check_release_signing()
     check_dockerfile()
     check_example(version, set(user_config))
 

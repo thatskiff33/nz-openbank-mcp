@@ -410,6 +410,11 @@ PyPI uploads come from Trusted Publishing. To check a download:
 gh attestation verify nz-openbank-mcp-X.Y.Z.mcpb --repo thatskiff33/nz-openbank-mcp
 ```
 
+From the first release after 0.1.7, each release file also has a Sigstore
+signature (`.sigstore.json`) and the release has a provenance file
+(`.intoto.jsonl`); [SECURITY.md](https://github.com/thatskiff33/nz-openbank-mcp/blob/main/SECURITY.md#verifying-releases)
+has the commands to check them.
+
 Report vulnerabilities privately through [`SECURITY.md`](https://github.com/thatskiff33/nz-openbank-mcp/blob/main/SECURITY.md).
 
 ## Development

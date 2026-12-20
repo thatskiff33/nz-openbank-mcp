@@ -38,6 +38,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
   follow "Sign Out Every Connector" in `docs/secrets-operations.md`, or
   rotate the JWT signing key if it may have leaked; every connector then
   needs to sign in again.
+- GitHub Releases now attach a Sigstore signature (`<file>.sigstore.json`) for
+  the wheel, the sdist and the `.mcpb`, and one SLSA build provenance file
+  (`nz-openbank-mcp-X.Y.Z.intoto.jsonl`) covering them. SECURITY.md has the
+  commands to check them.
 - OAuth mode: client registrations made through the public `/register`
   endpoint now expire 30 days after their last successful sign-in or token
   refresh, and the hourly cleanup deletes expired ones. Registrations stored
