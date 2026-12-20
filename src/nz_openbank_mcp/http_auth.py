@@ -40,9 +40,12 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import SecretStr
 from starlette.routing import Route
 
+from nz_openbank_mcp.config import DEFAULT_SESSION_DAYS
+
 logger = logging.getLogger(__name__)
 
 GOOGLE_OAUTH_SCOPES = ["openid", "email", "profile"]
+SECONDS_PER_DAY = 24 * 60 * 60
 
 # FastMCP's OAuth proxy keeps dynamic client registrations in this collection
 # with no expiry of its own.
@@ -253,6 +256,7 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
         jwt_signing_key: str,
         allowed_redirect_uris: list[str],
         client_storage: AsyncKeyValue,
+        session_days: int = DEFAULT_SESSION_DAYS,
     ) -> None:
         self._allowed_users = frozenset(_normalise_email(value) for value in allowed_users)
         self._allowed_domains = frozenset(_normalise_domain(value) for value in allowed_domains)
@@ -270,6 +274,10 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
             jwt_signing_key=jwt_signing_key,
             require_authorization_consent=True,
             enable_cimd=False,
+            # FastMCP uses this as the session lifetime only while Google's token
+            # response omits `refresh_expires_in`; a value there replaces it. The
+            # deadline is set at sign-in and refreshes keep it.
+            fallback_refresh_token_expiry_seconds=session_days * SECONDS_PER_DAY,
         )
 
     @override

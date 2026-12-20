@@ -92,6 +92,28 @@ OAuth mode refuses to start without these:
   `/register` refuses new clients until older registrations expire, and
   connectors already registered keep working.
 
+Connector sessions last `NZ_OPENBANK_MCP_SESSION_DAYS` days from the Google
+sign-in (a whole number from 1 to 90, default 30; any other value stops the
+server at startup), plus at most one access-token lifetime (about an hour);
+after that the connector asks the user to sign in with Google again. Each
+refresh issues a new refresh token with the same deadline, so regular use
+does not extend it. The extra hour comes from the last access token, which
+FastMCP can renew from Google without checking the deadline. The setting is a
+fallback: FastMCP uses it while Google's token response omits
+`refresh_expires_in`, and uses Google's value if one is sent.
+
+The deadline is stored with each session when it starts. Changing
+`NZ_OPENBANK_MCP_SESSION_DAYS` applies only to sessions started afterwards,
+and sessions started before this release keep their stored one-year expiry
+until they are ended. Removing an account from the allowlist and restarting
+the service blocks it on its next request, because the server reads the
+allowlist at startup. To end every session at once, for example after a
+stolen token or to apply a new session length to older sessions, follow
+[Sign Out Every Connector](secrets-operations.md#sign-out-every-connector).
+If the signing key may have leaked, follow
+[Rotate OAuth JWT Signing Key](secrets-operations.md#rotate-oauth-jwt-signing-key)
+instead.
+
 Allowlist semantics:
 
 - `NZ_OPENBANK_MCP_ALLOWED_USERS` matches the verified Google email exactly.

@@ -133,6 +133,7 @@ def build_http_server(
             jwt_signing_key=signing_key,
             allowed_redirect_uris=oauth_cfg.allowed_redirect_uri_list,
             client_storage=oauth_client_storage,
+            session_days=oauth_cfg.session_days,
         )
         state = (
             oauth_client_storage if isinstance(oauth_client_storage, DurableOAuthStorage) else None

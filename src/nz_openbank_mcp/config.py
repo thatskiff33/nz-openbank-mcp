@@ -40,6 +40,9 @@ ALLOW_CUSTOM_BASE_URL_VAR = "AKAHU_ALLOW_CUSTOM_BASE_URL"
 AKAHU_API_HOST = "api.akahu.io"
 MIN_BEARER_TOKEN_LENGTH = 32
 MIN_JWT_SIGNING_KEY_BYTES = 32
+DEFAULT_SESSION_DAYS = 30
+MIN_SESSION_DAYS = 1
+MAX_SESSION_DAYS = 90
 # A random hex or base64 secret of the minimum length has far more distinct
 # characters than this; a repeated or patterned one does not.
 MIN_SECRET_DISTINCT_CHARS = 10
@@ -474,6 +477,14 @@ class McpOAuthConfig(_Settings):
         ),
         description="Comma-separated client redirect URI patterns accepted at registration",
     )
+    session_days: int = Field(
+        default=DEFAULT_SESSION_DAYS,
+        validation_alias=AliasChoices(
+            "NZ_OPENBANK_MCP_SESSION_DAYS",
+            "OPENBANK_MCP_SESSION_DAYS",
+        ),
+        description="Days a connector session lasts from Google sign-in",
+    )
 
     @field_validator(
         "google_client_id",
@@ -487,6 +498,26 @@ class McpOAuthConfig(_Settings):
     def _strip_string(cls, value: str) -> str:
         """Normalize whitespace-heavy env values."""
         return value.strip()
+
+    @field_validator("session_days", mode="before")
+    @classmethod
+    def _validate_session_days(cls, value: object) -> int:
+        """Accept only a whole number of days within the supported range."""
+        days: int | None = None
+        if isinstance(value, int) and not isinstance(value, bool):
+            days = value
+        elif isinstance(value, str):
+            text = value.strip()
+            # Checking the length first keeps a huge value on the range message
+            # instead of Python's integer digit-limit error.
+            if text.isascii() and text.isdigit() and len(text) <= len(str(MAX_SESSION_DAYS)):
+                days = int(text)
+        if days is None or not MIN_SESSION_DAYS <= days <= MAX_SESSION_DAYS:
+            raise ValueError(
+                f"NZ_OPENBANK_MCP_SESSION_DAYS must be a whole number from "
+                f"{MIN_SESSION_DAYS} to {MAX_SESSION_DAYS}"
+            )
+        return days
 
     @field_validator("public_base_url")
     @classmethod

@@ -6,6 +6,19 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+- HTTP OAuth mode: connector sessions (Claude, ChatGPT and other connectors
+  signed in with Google) now last 30 days from sign-in by default, plus at
+  most one access-token lifetime (about an hour), instead of one year; then
+  the user signs in with Google again. Refreshing does not extend the limit.
+  The operator can set the length with the new `NZ_OPENBANK_MCP_SESSION_DAYS`
+  (a whole number from 1 to 90; any other value stops the server at startup).
+  It is a fallback, used while Google's token response omits
+  `refresh_expires_in`. A changed value applies only to sessions started
+  afterwards. Sessions started before this release keep their stored
+  one-year expiry until they are ended. To apply the new limit to them,
+  follow "Sign Out Every Connector" in `docs/secrets-operations.md`, or
+  rotate the JWT signing key if it may have leaked; every connector then
+  needs to sign in again.
 - OAuth mode: client registrations made through the public `/register`
   endpoint now expire 30 days after their last successful sign-in or token
   refresh, and the hourly cleanup deletes expired ones. Registrations stored

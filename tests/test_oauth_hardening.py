@@ -332,6 +332,28 @@ def test_http_server_storage_is_encrypted_file_store(fake_env: None, tmp_path: P
     assert isinstance(mcp.auth._client_storage, FernetEncryptionWrapper)  # type: ignore[union-attr]
 
 
+@pytest.mark.parametrize("days", [1, 7, 90])
+def test_session_days_setting_reaches_the_provider(
+    fake_env: None, tmp_path: Path, days: int
+) -> None:
+    from nz_openbank_mcp.server import build_http_server
+
+    mcp = build_http_server(
+        McpHttpConfig(auth_mode="oauth"),
+        _oauth_config(state_dir=str(tmp_path), session_days=days),
+    )
+
+    assert mcp.auth._fallback_refresh_token_expiry_seconds == days * 24 * 60 * 60  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("days", [0, 91, 1.5, True])
+def test_session_days_rejects_values_outside_1_to_90(days: object) -> None:
+    with pytest.raises(
+        ValidationError, match="NZ_OPENBANK_MCP_SESSION_DAYS must be a whole number from 1 to 90"
+    ):
+        _oauth_config(session_days=days)
+
+
 def test_registrations_survive_restart_encrypted(fake_env: None, tmp_path: Path) -> None:
     import asyncio
     import json
@@ -490,6 +512,133 @@ async def test_allowed_account_proceeds_to_the_exchange(monkeypatch: pytest.Monk
 
     assert token.access_token == "issued"
     codes.delete.assert_not_awaited()
+
+
+class _GoogleRefresh:
+    """Stands in for the upstream OAuth client during a refresh."""
+
+    def __init__(self, response: dict[str, Any]) -> None:
+        self.response = response
+
+    async def refresh_token(self, **_: Any) -> dict[str, Any]:
+        return dict(self.response)
+
+
+@pytest.mark.parametrize(
+    "refresh_response",
+    [
+        # Google's usual refresh response: no new refresh token.
+        {"access_token": "g-access-2", "expires_in": 3599, "token_type": "Bearer"},
+        # A rotated refresh token, still with no refresh-token lifetime.
+        {
+            "access_token": "g-access-2",
+            "refresh_token": "g-refresh-2",
+            "expires_in": 3599,
+            "token_type": "Bearer",
+        },
+    ],
+)
+async def test_connector_session_ends_30_days_after_sign_in(
+    monkeypatch: pytest.MonkeyPatch, refresh_response: dict[str, Any]
+) -> None:
+    import time
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.oauth_proxy.models import ClientCode
+    from mcp.server.auth.provider import AuthorizationCode, TokenError
+    from mcp.shared.auth import OAuthClientInformationFull
+    from pydantic import AnyUrl
+
+    day = 24 * 60 * 60
+    signed_in = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: float(signed_in))
+
+    # The session length comes from the config default, as an unset environment gives.
+    provider = _provider(session_days=_oauth_config().session_days)
+    provider.get_routes("/mcp")  # creates the JWT issuer, as mounting the server does
+    provider._token_validator.verify_token = AsyncMock(  # type: ignore[method-assign]
+        return_value=_access("owner@example.com")
+    )
+    client = OAuthClientInformationFull(
+        client_id="connector", redirect_uris=[AnyUrl("http://localhost:3000/callback")]
+    )
+    await provider._code_store.put(
+        key="c1",
+        value=ClientCode(
+            code="c1",
+            client_id="connector",
+            redirect_uri="http://localhost:3000/callback",
+            code_challenge=None,
+            code_challenge_method="S256",
+            scopes=["openid", "email", "profile"],
+            # Google's token response carries no refresh-token lifetime.
+            idp_tokens={
+                "access_token": "g-access",
+                "refresh_token": "g-refresh",
+                "expires_in": 3599,
+                "token_type": "Bearer",
+            },
+            expires_at=signed_in + 300,
+            created_at=signed_in,
+        ),
+        ttl=300,
+    )
+    signed = await provider.exchange_authorization_code(
+        client,
+        AuthorizationCode(
+            code="c1",
+            scopes=["openid", "email", "profile"],
+            expires_at=signed_in + 300,
+            client_id="connector",
+            code_challenge="unused",
+            redirect_uri=AnyUrl("http://localhost:3000/callback"),
+            redirect_uri_provided_explicitly=True,
+        ),
+    )
+    assert signed.refresh_token is not None
+
+    def expiry(refresh_token: str) -> int:
+        return int(
+            provider.jwt_issuer.verify_token(refresh_token, expected_token_use="refresh")["exp"]
+        )
+
+    assert expiry(signed.refresh_token) == signed_in + 30 * day
+
+    @asynccontextmanager
+    async def upstream() -> Any:
+        yield _GoogleRefresh(refresh_response)
+
+    monkeypatch.setattr(provider, "_upstream_oauth_client", upstream)
+    monkeypatch.setattr(time, "time", lambda: float(signed_in + 10 * day))
+    stored = await provider.load_refresh_token(client, signed.refresh_token)
+    assert stored is not None
+    refreshed = await provider.exchange_refresh_token(client, stored, stored.scopes)
+
+    # Refreshing rotates the token but keeps the sign-in deadline: it does not slide.
+    assert refreshed.refresh_token is not None
+    assert refreshed.refresh_token != signed.refresh_token
+    assert expiry(refreshed.refresh_token) == signed_in + 30 * day
+
+    # One second before the deadline a refresh still works. At the deadline itself
+    # FastMCP gives the new token at least one second, so the last refresh is
+    # checked just before it.
+    monkeypatch.setattr(time, "time", lambda: float(signed_in + 30 * day - 1))
+    stored = await provider.load_refresh_token(client, refreshed.refresh_token)
+    assert stored is not None
+    last = await provider.exchange_refresh_token(client, stored, stored.scopes)
+    assert last.refresh_token is not None
+    assert expiry(last.refresh_token) == signed_in + 30 * day
+
+    # One second after the deadline the stored token carries the sign-in deadline
+    # and FastMCP refuses to refresh it.
+    monkeypatch.setattr(time, "time", lambda: float(signed_in + 30 * day + 1))
+    stored = await provider.load_refresh_token(client, last.refresh_token)
+    assert stored is not None
+    assert stored.expires_at is not None
+    assert stored.expires_at <= signed_in + 30 * day
+    with pytest.raises(TokenError):
+        await provider.exchange_refresh_token(client, stored, stored.scopes)
 
 
 _CONNECTOR_REGISTRATION = {
