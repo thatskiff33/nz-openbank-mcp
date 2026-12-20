@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastmcp.exceptions import ToolError
+from fastmcp.server.auth import AccessToken
 from mcp.types import ElicitResult, InputRequiredResult
 
 from nz_openbank_mcp import safety
@@ -77,7 +78,7 @@ async def test_accept_without_issued_nonce_asks_again(state: str | None) -> None
 async def test_expired_nonce_asks_again(monkeypatch: pytest.MonkeyPatch) -> None:
     state = await _ask()
     nonce = state.removeprefix("consent:")
-    safety._PENDING[nonce] = (0.0, safety._PENDING[nonce][1])
+    safety._PENDING[nonce] = safety._PENDING[nonce]._replace(expiry=0.0)
     accept = {"consent": ElicitResult(action="accept", content={})}
 
     ask = await safety.confirm_write(_ctx(state, accept), "x")
@@ -105,8 +106,13 @@ async def test_cancel_or_missing_answer_raises_cancelled(responses: Any) -> None
         await safety.confirm_write(_ctx(state, responses), "x")
 
 
+def _sign_in(monkeypatch: pytest.MonkeyPatch, client_id: str, **claims: Any) -> None:
+    token = AccessToken(token="t", client_id=client_id, scopes=[], claims=claims)
+    monkeypatch.setattr(safety, "get_access_token", lambda: token)
+
+
 def test_issue_prunes_expired_and_caps_size(monkeypatch: pytest.MonkeyPatch) -> None:
-    safety._PENDING["old"] = (0.0, "")
+    safety._PENDING["old"] = safety._Pending(0.0, "", "")
     safety._issue_nonce("x")
     assert "old" not in safety._PENDING
 
@@ -117,6 +123,71 @@ def test_issue_prunes_expired_and_caps_size(monkeypatch: pytest.MonkeyPatch) -> 
         safety._issue_nonce("x")
     assert len(safety._PENDING) == 3
     assert first not in safety._PENDING
+
+
+async def test_one_caller_cannot_evict_another_callers_pending_ask(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _sign_in(monkeypatch, "shared-client", sub="alice")
+    alice_state = await _ask()
+
+    _sign_in(monkeypatch, "shared-client", sub="mallory")
+    for _ in range(safety._PENDING_MAX * 2):
+        await _ask()
+
+    _sign_in(monkeypatch, "shared-client", sub="alice")
+    accept = {"consent": ElicitResult(action="accept", content={})}
+    assert await safety.confirm_write(_ctx(alice_state, accept), "x") is None
+
+
+async def test_caller_keeps_its_most_recent_asks(monkeypatch: pytest.MonkeyPatch) -> None:
+    _sign_in(monkeypatch, "client", email="a@example.test")
+    states = [await _ask() for _ in range(safety._PENDING_PER_CALLER + 1)]
+
+    accept = {"consent": ElicitResult(action="accept", content={})}
+    assert states[0].removeprefix("consent:") not in safety._PENDING
+    for state in states[1:]:
+        assert await safety.confirm_write(_ctx(state, accept), "x") is None
+
+
+async def test_nonce_is_bound_to_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    _sign_in(monkeypatch, "client", sub="alice")
+    state = await _ask()
+    accept = {"consent": ElicitResult(action="accept", content={})}
+
+    _sign_in(monkeypatch, "client", sub="mallory")
+    assert isinstance(await safety.confirm_write(_ctx(state, accept), "x"), InputRequiredResult)
+
+    _sign_in(monkeypatch, "client", sub="alice")
+    assert await safety.confirm_write(_ctx(state, accept), "x") is None
+
+
+def _google_sign_in(monkeypatch: pytest.MonkeyPatch, sub: str, email: str) -> None:
+    # Shaped like fastmcp's GoogleTokenVerifier result: client_id and subject
+    # are both the account's sub, whatever OAuth client the host registered.
+    token = AccessToken(
+        token="t", client_id=sub, subject=sub, scopes=[], claims={"sub": sub, "email": email}
+    )
+    monkeypatch.setattr(safety, "get_access_token", lambda: token)
+
+
+async def test_google_accounts_are_separate_callers(monkeypatch: pytest.MonkeyPatch) -> None:
+    accept = {"consent": ElicitResult(action="accept", content={})}
+    _google_sign_in(monkeypatch, "100000000000000000001", "alice@example.test")
+    alice_state = await _ask()
+    assert safety._PENDING[alice_state.removeprefix("consent:")].caller == (
+        "100000000000000000001\x00100000000000000000001"
+    )
+
+    _google_sign_in(monkeypatch, "100000000000000000002", "bob@example.test")
+    for _ in range(safety._PENDING_PER_CALLER * 2):
+        await _ask()
+    assert isinstance(
+        await safety.confirm_write(_ctx(alice_state, accept), "x"), InputRequiredResult
+    )
+
+    _google_sign_in(monkeypatch, "100000000000000000001", "alice@example.test")
+    assert await safety.confirm_write(_ctx(alice_state, accept), "x") is None
 
 
 async def test_elicit_value_refuses_on_modern_protocol() -> None:
