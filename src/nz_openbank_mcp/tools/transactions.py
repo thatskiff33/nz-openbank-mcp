@@ -136,7 +136,12 @@ async def get_transactions(
 ) -> dict[str, Any]:
     """List settled transactions with optional filters.
 
-    Returns {"transactions": [...], "truncated": bool, "limit_reached": bool}
+    Without start_date and end_date, Akahu searches all available history (up
+    to 2 years for a Personal App, less if the bank keeps less). Akahu does not
+    document the order it returns transactions in, so when limit_reached or
+    truncated is true the items are not reliably the newest or the oldest:
+    pass start_date (for example 30 days back) for recent activity. Returns
+    {"transactions": [...], "truncated": bool, "limit_reached": bool}
     where each entry has id, account_id, date (YYYY-MM-DD, NZ calendar day),
     description, amount (formatted in the account's currency, e.g. "-$12.50"
     or "-USD 9.99"), amount_raw (number rounded to cents; negative = debit),
@@ -156,7 +161,9 @@ async def get_transactions(
         end_date: Latest NZ day as YYYY-MM-DD (inclusive), or an ISO 8601
             timestamp passed to Akahu as an inclusive upper bound (UTC if it
             has no offset).
-        category: Exact category name (applied after fetching).
+        category: Category name, matched in full but ignoring case (applied
+            after fetching). No tool lists category names; copy one from a
+            transaction's `category` field.
         min_amount: Lower bound on signed amount (applied after fetching; negatives are debits).
         max_amount: Upper bound on signed amount (applied after fetching).
         limit: Max items returned, 1 to 500 (default 100).
@@ -172,8 +179,10 @@ async def get_transactions(
     low = None if min_amount is None else to_decimal(min_amount)
     high = None if max_amount is None else to_decimal(max_amount)
 
+    wanted = category.casefold() if category else None
+
     def keep(txn: Transaction) -> bool:
-        if category and (txn.category is None or txn.category.name != category):
+        if wanted and (txn.category is None or txn.category.name.casefold() != wanted):
             return False
         if low is not None and txn.amount < low:
             return False
@@ -186,7 +195,7 @@ async def get_transactions(
 async def get_transaction(transaction_id: str) -> dict[str, Any]:
     """Fetch one settled transaction by id.
 
-    Returns the same shape as one entry in get_transactions["transactions"].
+    Returns the same shape as one entry in txn_get_transactions["transactions"].
 
     Args:
         transaction_id: Akahu transaction id (e.g. "txn_a1b2c3").
@@ -202,7 +211,7 @@ async def get_transactions_by_ids(ids: list[str]) -> dict[str, Any]:
 
     Useful when you have a list of transaction ids (e.g. from a prior query)
     and want to inspect them together. Returns {"transactions": [...]} with
-    the same per-entry shape as get_transactions.
+    the same per-entry shape as txn_get_transactions.
 
     Args:
         ids: List of Akahu transaction ids.
@@ -217,7 +226,7 @@ async def get_pending_transactions() -> dict[str, Any]:
     """List all pending (not-yet-settled) transactions across the user's accounts.
 
     Pending transactions affect available balance immediately but do not
-    appear in get_transactions until they settle, and they can change or
+    appear in txn_get_transactions until they settle, and they can change or
     vanish before then. Returns {"transactions": [...]} where each entry has
     account_id, date (YYYY-MM-DD, NZ calendar day), description, amount
     (formatted in the account's currency), amount_raw, currency (None if
@@ -240,18 +249,20 @@ async def search_transactions(
 
     Searches settled transactions in a date window until `limit` matches are
     found. Without start_date the window is the 90 NZ days ending on end_date,
-    or ending today. Use for free-text lookups; prefer get_transactions when
+    or ending today. Use for free-text lookups; prefer txn_get_transactions when
     filtering by account or amount. Returns {"transactions": [...],
     "truncated": bool, "limit_reached": bool} with the same shape and meaning
-    as get_transactions: if limit_reached, more matches may exist, so raise
+    as txn_get_transactions: if limit_reached, more matches may exist, so raise
     limit (up to 500) or narrow the dates.
 
     Args:
         query: Substring to match (case-insensitive).
-        start_date: Earliest NZ day as YYYY-MM-DD (inclusive) or an ISO 8601
-            timestamp (UTC if it has no offset); defaults to 90 days back.
-        end_date: Latest NZ day as YYYY-MM-DD (inclusive) or an ISO 8601
-            timestamp (UTC if it has no offset); defaults to no upper bound.
+        start_date: Earliest NZ day as YYYY-MM-DD (inclusive), or an ISO 8601
+            timestamp passed to Akahu as an exclusive lower bound (UTC if it
+            has no offset). Defaults to 90 days back.
+        end_date: Latest NZ day as YYYY-MM-DD (inclusive), or an ISO 8601
+            timestamp passed to Akahu as an inclusive upper bound (UTC if it
+            has no offset). Defaults to no upper bound.
         limit: Max matches returned, 1 to 500 (default 50).
     """
     end = akahu_bound(end_date, end=True)

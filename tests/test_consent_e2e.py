@@ -50,7 +50,8 @@ async def test_accept_runs_write(
 
     assert route.call_count == 1
     assert prompts == [
-        'Confirm: Refresh data for one account. Rate-limited by your bank.\n- account: "acc_1"'
+        "Confirm: Refresh data for one account. Akahu may skip it if it was refreshed within "
+        'its rest period (1 hour for a free Personal App).\n- account: "acc_1"'
     ]
     assert result.structured_content is not None
 
