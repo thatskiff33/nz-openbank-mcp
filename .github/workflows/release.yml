@@ -7,7 +7,8 @@
 #     the GitHub Release as a draft, attaches the wheel, sdist and .mcpb with
 #     their signature and provenance files, and publishes it. Releases are
 #     immutable once published, so assets must be attached while the release
-#     is still a draft.
+#     is still a draft. A re-run of github-release resumes that draft and
+#     refuses to touch a published release.
 #   - The tagged commit must be on main with a successful ci.yml push run.
 #   - PyPI, TestPyPI and npm authenticate via Trusted Publishing (OIDC); no
 #     API tokens are stored. See PUBLISHING.md for the one-time setup.
@@ -153,6 +154,7 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+          retention-days: 7
 
       - name: upload release notes
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -160,6 +162,7 @@ jobs:
           name: notes
           path: notes.md
           if-no-files-found: error
+          retention-days: 7
 
   build-mcpb:
     name: build .mcpb desktop extension
@@ -202,6 +205,7 @@ jobs:
           name: mcpb
           path: dist/*.mcpb
           if-no-files-found: error
+          retention-days: 7
 
   # The npm launcher tarball, checked file for file against npm/ and the tag.
   # Its name and sha256 are job outputs, which later jobs check it against.
@@ -408,14 +412,43 @@ jobs:
           done
           test -f "signatures/nz-openbank-mcp-${GITHUB_REF_NAME#v}.intoto.jsonl"
 
-      - name: create draft, attach assets, publish
+      # Safe to re-run after a part-way failure: it creates the draft only if
+      # the tag has no release, resumes a single existing draft, and refuses a
+      # published release, which is immutable, before any write. --clobber
+      # replaces files an earlier attempt uploaded; the draft must then hold
+      # exactly the files checked above before it is published.
+      - name: create or resume the draft, attach assets, publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" dist/* signatures/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file notes.md
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          states=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -r --arg tag "$GITHUB_REF_NAME" '.[] | select(.tag_name == $tag) | if .draft == true then "draft" else "published" end')
+          if grep -qx published <<<"$states"; then
+            echo "Release blocked: $GITHUB_REF_NAME already has a published release, which is immutable. Nothing was changed." >&2
+            exit 1
+          fi
+          drafts=$(grep -cx draft <<<"$states" || true)
+          if [ "$drafts" -gt 1 ]; then
+            echo "Release blocked: $GITHUB_REF_NAME has $drafts draft releases. Delete all but one, then re-run this job." >&2
+            exit 1
+          fi
+          if [ "$drafts" -eq 0 ]; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            echo "Resuming the draft release for $GITHUB_REF_NAME."
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/* signatures/* --repo "$GITHUB_REPOSITORY" --clobber
+          expected=$(for file in dist/* signatures/*; do basename -- "$file"; done | LC_ALL=C sort)
+          attached=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | LC_ALL=C sort)
+          if [ "$attached" != "$expected" ]; then
+            echo "Release blocked: the draft's files differ from the files checked against the sign job's manifest." >&2
+            diff <(echo "$expected") <(echo "$attached") >&2 || true
+            exit 1
+          fi
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md
 
   publish-npm-dry-run:
     name: npm publish (dry run)

@@ -611,6 +611,109 @@ RELEASE_SIGNING_FAULTS = [
     pytest.param(
         "--verify-tag --draft", "--verify-tag", "--verify-tag --draft", id="draft-dropped"
     ),
+    pytest.param(
+        '--repo "$GITHUB_REPOSITORY" --clobber\n',
+        '--repo "$GITHUB_REPOSITORY"\n',
+        "--clobber",
+        id="upload-without-clobber",
+    ),
+    pytest.param(
+        'if grep -qx published <<<"$states"; then\n',
+        "if [ -z published ]; then\n",
+        "github-release must contain 'if grep -qx published",
+        id="published-not-refused",
+    ),
+    pytest.param(
+        'if .draft == true then "draft" else "published" end',
+        'if .draft == false then "published" else "draft" end',
+        "select(.tag_name == $tag)",
+        id="unknown-state-counted-as-draft",
+    ),
+    pytest.param(
+        'if [ "$drafts" -eq 0 ]; then\n',
+        "if true; then\n",
+        'github-release must contain \'if [ "$drafts" -eq 0 ]',
+        id="create-even-with-a-draft",
+    ),
+    pytest.param(
+        'if [ "$drafts" -gt 1 ]; then\n',
+        'if [ "$drafts" -gt 9 ]; then\n',
+        'github-release must contain \'if [ "$drafts" -gt 1 ]',
+        id="several-drafts-allowed",
+    ),
+    pytest.param(
+        'if [ "$attached" != "$expected" ]; then\n',
+        "if false; then\n",
+        'github-release must contain \'if [ "$attached" != "$expected" ]',
+        id="draft-files-not-checked",
+    ),
+    pytest.param(
+        'gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest',
+        'echo "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest',
+        "github-release must run gh release edit exactly once, not 0",
+        id="never-published",
+    ),
+    pytest.param(
+        'immutable. Nothing was changed." >&2\n            exit 1\n',
+        'immutable. Nothing was changed." >&2\n            true\n',
+        "github-release must contain 'if grep -qx published",
+        id="published-guard-without-exit",
+    ),
+    pytest.param(
+        'then re-run this job." >&2\n            exit 1\n',
+        'then re-run this job." >&2\n            true\n',
+        'github-release must contain \'if [ "$drafts" -gt 1 ]',
+        id="drafts-guard-without-exit",
+    ),
+    pytest.param(
+        '<(echo "$attached") >&2 || true\n            exit 1\n',
+        '<(echo "$attached") >&2 || true\n            true\n',
+        'github-release must contain \'if [ "$attached" != "$expected" ]',
+        id="asset-guard-without-exit",
+    ),
+    pytest.param(
+        "attached=$(gh release view",
+        'attached="$expected"; unused=$(gh release view',
+        "github-release must contain 'attached=$(gh release view",
+        id="attached-from-local-files",
+    ),
+    pytest.param(
+        '          if grep -qx published <<<"$states"; then\n',
+        '          states=""\n          if grep -qx published <<<"$states"; then\n',
+        "github-release must set $states exactly once, not 2",
+        id="states-forced-empty",
+    ),
+    pytest.param(
+        '          drafts=$(grep -cx draft <<<"$states" || true)\n',
+        '          drafts=$(grep -cx draft <<<"$states" || true)\n          drafts+=1\n',
+        "github-release must set $drafts exactly once, not 2",
+        id="drafts-appended",
+    ),
+    pytest.param(
+        "        run: |\n          set -euo pipefail\n          states=",
+        "        run: |\n          states=",
+        "github-release must run 'set -euo pipefail",
+        id="release-step-without-set-e",
+    ),
+    pytest.param(
+        'states=$(gh api --paginate "repos',
+        'states=$(gh api "repos',
+        "github-release must contain 'states=$(gh api --paginate",
+        id="listing-without-paginate",
+    ),
+    pytest.param(
+        "releases?per_page=100",
+        "releases?per_page=1",
+        "github-release must contain 'states=$(gh api --paginate",
+        id="listing-one-page-of-one",
+    ),
+    pytest.param(
+        '          gh release upload "$GITHUB_REF_NAME"',
+        '          curl -X PATCH "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/1"\n'
+        '          gh release upload "$GITHUB_REF_NAME"',
+        "github-release must not run curl or wget",
+        id="curl-write",
+    ),
 ]
 
 
@@ -774,6 +877,105 @@ RELEASE_PARSER_FAULTS += [
         [(COSIGN_DOWNLOAD, "          true; set +e\n" + COSIGN_DOWNLOAD)],
         "sign must not turn off set -e",
         id="set-plus-e-after-separator",
+    ),
+]
+
+
+REFUSE_PUBLISHED = (
+    '          if grep -qx published <<<"$states"; then\n'
+    '            echo "Release blocked: $GITHUB_REF_NAME already has a published release,'
+    ' which is immutable. Nothing was changed." >&2\n'
+    "            exit 1\n"
+    "          fi\n"
+)
+UPLOAD = (
+    '          gh release upload "$GITHUB_REF_NAME" dist/* signatures/*'
+    ' --repo "$GITHUB_REPOSITORY" --clobber\n'
+)
+LIST_RELEASES = (
+    '          states=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \\\n'
+)
+PUBLISH = (
+    '          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"'
+    " --draft=false --latest"
+)
+
+# Ways to write to a release before the published check, more than once, or
+# outside the create, upload and edit commands.
+RELEASE_PARSER_FAULTS += [
+    pytest.param(
+        [(REFUSE_PUBLISHED, ""), (UPLOAD, UPLOAD + REFUSE_PUBLISHED)],
+        "github-release must run 'drafts=$(grep -cx draft",
+        id="published-check-after-upload",
+    ),
+    pytest.param(
+        [(PUBLISH, "          true\n"), (UPLOAD, PUBLISH + "\n" + UPLOAD)],
+        "github-release must run 'gh release edit",
+        id="publish-before-upload",
+    ),
+    pytest.param(
+        [(LIST_RELEASES, UPLOAD + LIST_RELEASES)],
+        "github-release must run gh release upload exactly once, not 2",
+        id="upload-before-published-check",
+    ),
+    pytest.param(
+        [(UPLOAD, UPLOAD + '          gh release delete "$GITHUB_REF_NAME" --yes\n')],
+        "github-release must not run gh release delete",
+        id="release-delete",
+    ),
+    pytest.param(
+        [(UPLOAD, UPLOAD + '          gh release delete-asset "$GITHUB_REF_NAME" x --yes\n')],
+        "github-release must not run gh release delete-asset",
+        id="release-delete-asset",
+    ),
+    pytest.param(
+        [(UPLOAD, '          gh  release \\\n            create "$GITHUB_REF_NAME"\n' + UPLOAD)],
+        "github-release must run gh release create exactly once, not 2",
+        id="second-create-across-lines",
+    ),
+    pytest.param(
+        [(UPLOAD, UPLOAD + '          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/1"\n')],
+        "github-release must call gh api read-only",
+        id="gh-api-method",
+    ),
+    pytest.param(
+        [(UPLOAD, UPLOAD + '          gh api -XPATCH "repos/$GITHUB_REPOSITORY/releases/1"\n')],
+        "github-release must call gh api read-only",
+        id="gh-api-method-joined",
+    ),
+    pytest.param(
+        [
+            (
+                UPLOAD,
+                UPLOAD + '          gh api "repos/$GITHUB_REPOSITORY/releases/1" --method=PATCH\n',
+            )
+        ],
+        "github-release must call gh api read-only",
+        id="gh-api-method-equals",
+    ),
+    pytest.param(
+        [
+            (
+                UPLOAD,
+                UPLOAD + '          gh api "repos/$GITHUB_REPOSITORY/releases/1" \\\n'
+                "            -F draft=false\n",
+            )
+        ],
+        "github-release must call gh api read-only",
+        id="gh-api-field-on-next-line",
+    ),
+    pytest.param(
+        [
+            (
+                UPLOAD,
+                '          # gh release upload "$GITHUB_REF_NAME" dist/* signatures/*'
+                ' --repo "$GITHUB_REPOSITORY" --clobber\n'
+                '          gh release upload "$GITHUB_REF_NAME" dist/* signatures/*'
+                ' --repo "$GITHUB_REPOSITORY"\n',
+            )
+        ],
+        "--clobber",
+        id="clobber-only-in-comment",
     ),
 ]
 

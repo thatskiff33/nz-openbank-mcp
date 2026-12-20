@@ -160,7 +160,8 @@ or renamed. Step 5 is done once, on the day of the first npm release.
 
 Do not create the GitHub Release by hand. Releases are immutable once
 published, so the workflow creates it as a draft, attaches the files and their
-signature and provenance files, and only then publishes it.
+signature and provenance files, and only then publishes it. If it stops
+part-way, see [If the GitHub Release fails part-way](#if-the-github-release-fails-part-way).
 
 6. **Check the release** once it is published, with the commands in
    [SECURITY.md](SECURITY.md#verifying-releases). From the first release
@@ -196,11 +197,15 @@ Jobs:
   signature files and `nz-openbank-mcp-X.Y.Z.intoto.jsonl` to
   `github-release`, with the SHA-256 of every file to attach as a job output.
 - `github-release` (publish only, after `sign`, so its notes never announce
-  an npm version that failed) checks the files against `sign`'s list, creates
-  the GitHub Release as a draft with the wheel, sdist, `.mcpb`, their
-  `.sigstore.json` files and the provenance file, and the changelog section
-  as notes, then publishes it as the latest release. It is the only job with
-  repository write access, and it holds no OIDC token.
+  an npm version that failed) checks the files against `sign`'s list. It
+  stops without changing anything if the tag already has a published release,
+  or more than one draft. It creates the GitHub Release as a draft, with the
+  changelog section as notes, only if the tag has no release; otherwise it
+  resumes the existing draft. It uploads the wheel, sdist, `.mcpb`, their
+  `.sigstore.json` files and the provenance file with `--clobber`, checks
+  that the draft holds exactly those files, then publishes it as the latest
+  release. It is the only job with repository write access, and it holds no
+  OIDC token.
 - `publish` (publish only, after `build`, `build-mcpb` and `build-npm`) waits
   for `pypi` environment approval, then publishes to PyPI. Nothing is
   published unless every build and the changelog check passed.
@@ -238,6 +243,33 @@ succeeded, fix the cause (often an expired or missing trusted publisher, see
 one-time setup step 5) and re-run only the failed jobs from the same workflow
 run. The re-run waits for a new `npm` approval. `publish-registry`, `sign`
 and `github-release` (with the `.mcpb` download) wait until npm succeeds.
+
+## If the GitHub Release fails part-way
+
+If `github-release` fails after it created the draft, for example while
+uploading a file or publishing, fix the cause and re-run only the failed jobs
+from the same workflow run. Do not publish the draft by hand, and do not
+start a new workflow run, which would try to publish to PyPI and npm again.
+
+The re-run uses the same files, checks them against `sign`'s list again, and
+finds the draft for the tag instead of creating a second one. It re-uploads
+every file with `--clobber`, which replaces any file an earlier attempt
+uploaded, checks that the draft holds exactly the checked files, and
+publishes it. The re-run needs this run's `dist`, `mcpb`, `notes` and
+`signatures` artifacts, which are kept for 7 days, so re-run within that time.
+
+The re-run stops without changing anything if:
+
+- the tag's release is already published. Published releases are immutable,
+  so it cannot be finished or corrected. The earlier attempt's publish may
+  have succeeded with its response lost, so check the release on the
+  Releases page: if it has every file and the right notes, there is nothing
+  to do. If it is wrong, follow
+  [Yanking a bad release](#yanking-a-bad-release).
+- the tag has more than one draft release. Delete the extra drafts on the
+  Releases page, keeping one, then re-run.
+- the draft holds a file that is not one of the checked files. Delete that
+  file from the draft on the Releases page, then re-run.
 
 ## Manual publish (fallback)
 

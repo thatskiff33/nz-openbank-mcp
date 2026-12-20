@@ -23,6 +23,7 @@ any failure. `--root DIR` checks another checkout (used by the tests).
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import re
 import shlex
@@ -483,12 +484,64 @@ SIGN_NEEDLES = (
     "subject-path: dist/*\n",
 )
 
-RELEASE_NEEDLES = (
-    "MANIFEST: ${{ needs.sign.outputs.manifest }}\n",
+# The release steps github-release must run, in this order: check the files,
+# refuse a published release, create the draft only when the tag has none,
+# upload, check the draft holds exactly those files, then publish.
+RELEASE_ORDER = (
     'sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"\n',
-    'gh release create "$GITHUB_REF_NAME" dist/* signatures/*',
+    "set -euo pipefail\n",
+    'states=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \\\n',
+    '| jq -r --arg tag "$GITHUB_REF_NAME" \'.[] | select(.tag_name == $tag)'
+    ' | if .draft == true then "draft" else "published" end\')\n',
+    'if grep -qx published <<<"$states"; then\n'
+    '            echo "Release blocked: $GITHUB_REF_NAME already has a published release,'
+    ' which is immutable. Nothing was changed." >&2\n'
+    "            exit 1\n"
+    "          fi\n",
+    'drafts=$(grep -cx draft <<<"$states" || true)\n',
+    'if [ "$drafts" -gt 1 ]; then\n'
+    '            echo "Release blocked: $GITHUB_REF_NAME has $drafts draft releases.'
+    ' Delete all but one, then re-run this job." >&2\n'
+    "            exit 1\n"
+    "          fi\n",
+    'if [ "$drafts" -eq 0 ]; then\n',
+    'gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \\\n',
     "--verify-tag --draft",
+    'gh release upload "$GITHUB_REF_NAME" dist/* signatures/*'
+    ' --repo "$GITHUB_REPOSITORY" --clobber\n',
+    'expected=$(for file in dist/* signatures/*; do basename -- "$file"; done | LC_ALL=C sort)\n',
+    'attached=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"'
+    " --json assets --jq '.assets[].name' | LC_ALL=C sort)\n",
+    'if [ "$attached" != "$expected" ]; then\n'
+    "            echo \"Release blocked: the draft's files differ from the files checked"
+    " against the sign job's manifest.\" >&2\n"
+    '            diff <(echo "$expected") <(echo "$attached") >&2 || true\n'
+    "            exit 1\n"
+    "          fi\n",
+    'gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest',
 )
+
+# Each set once, by its needle above, so none can be overwritten after it.
+RELEASE_VARIABLES = ("states", "drafts", "expected", "attached")
+
+RELEASE_NEEDLES = ("MANIFEST: ${{ needs.sign.outputs.manifest }}\n", *RELEASE_ORDER)
+
+# gh release subcommands github-release may run; the writes run once each.
+RELEASE_WRITES = ("create", "upload", "edit")
+RELEASE_SUBCOMMANDS = ("view", *RELEASE_WRITES)
+# A gh api flag that sends a body or sets the method would make the call a write.
+GH_API_WRITE = re.compile(
+    r"\bgh\s+api\b[^\n]*\s(?:-X\S*|-[fF]\S*|--method|--field|--raw-field|--input)(?:[\s=]|$)", re.M
+)
+
+
+def without_comments(block: str) -> str:
+    """The block without comment lines or trailing comments."""
+    return "".join(
+        re.sub(r"[ \t]+#.*", "", text)
+        for text in block.splitlines(keepends=True)
+        if not text.lstrip().startswith("#")
+    )
 
 
 def check_release_signing() -> None:
@@ -559,11 +612,7 @@ def check_release_signing() -> None:
         if re.search(r"^\s*(?:-\s+)?shell\s*:", block, re.M):
             fail(f"{rel}: {name} must not override the step shell")
         # Needles must be in the YAML or the scripts, not in a comment.
-        code = "".join(
-            re.sub(r"[ \t]+#.*", "", text)
-            for text in block.splitlines(keepends=True)
-            if not text.lstrip().startswith("#")
-        )
+        code = without_comments(block)
         if "write-all" in code:
             fail(f"{rel}: {name} must not use write-all")
         if "continue-on-error" in code:
@@ -573,6 +622,38 @@ def check_release_signing() -> None:
         for needle in needles:
             if needle not in code:
                 fail(f"{rel}: {name} must contain {needle!r}")
+    check_release_commands(rel, github_release)
+
+
+def check_release_commands(rel: str, block: str) -> None:
+    """github-release refuses a published release before any write, and writes once each."""
+    code = without_comments(block)
+    joined = re.sub(r"\\\n\s*", " ", code)
+    for sub in re.findall(r"\bgh\s+release\s+(\S+)", joined):
+        if sub not in RELEASE_SUBCOMMANDS:
+            fail(f"{rel}: github-release must not run gh release {sub}")
+    for sub in RELEASE_WRITES:
+        count = len(re.findall(rf"\bgh\s+release\s+{sub}\b", joined))
+        if count != 1:
+            fail(f"{rel}: github-release must run gh release {sub} exactly once, not {count}")
+    if GH_API_WRITE.search(joined):
+        fail(f"{rel}: github-release must call gh api read-only")
+    # Every GitHub call goes through gh, where the checks above apply.
+    if re.search(r"\b(?:curl|wget)\b", joined):
+        fail(f"{rel}: github-release must not run curl or wget")
+    for var in RELEASE_VARIABLES:
+        count = len(re.findall(rf"(?<![\w$]){var}\+?=", joined))
+        if count != 1:
+            fail(f"{rel}: github-release must set ${var} exactly once, not {count}")
+    at = 0
+    for before, after in itertools.pairwise(RELEASE_ORDER):
+        start = code.find(before, at)
+        if start < 0:
+            return  # reported as a missing needle
+        at = start + len(before)
+        if code.find(after, at) < 0:
+            fail(f"{rel}: github-release must run {after!r} after {before!r}")
+            return
 
 
 def check_claude_marketplace() -> None:
