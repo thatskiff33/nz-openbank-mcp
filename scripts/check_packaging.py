@@ -452,6 +452,25 @@ def check_npm_node_pin() -> None:
         fail(f".github/workflows/ci.yml: the npm publish dry run must use Node {pin[1]}")
 
 
+def check_release_signing() -> None:
+    """The release signs and attests every file it attaches, with a pinned cosign."""
+    rel = ".github/workflows/release.yml"
+    release = (ROOT / rel).read_text(encoding="utf-8")
+    if not re.search(r'COSIGN_VERSION: "[0-9]+\.[0-9]+\.[0-9]+"', release):
+        fail(f"{rel}: COSIGN_VERSION must pin an exact cosign version")
+    if not re.search(r"COSIGN_SHA256: [0-9a-f]{64}\n", release):
+        fail(f"{rel}: COSIGN_SHA256 must pin the cosign binary's SHA-256")
+    for needle in (
+        'echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum --check --strict',
+        'cosign sign-blob --yes --bundle "signatures/$name.sigstore.json" "$file"',
+        'cosign verify-blob --bundle "signatures/$name.sigstore.json"',
+        "subject-path: dist/*\n",
+        'gh release create "$GITHUB_REF_NAME" dist/* signatures/*',
+    ):
+        if needle not in release:
+            fail(f"{rel}: must contain {needle!r}")
+
+
 def check_claude_marketplace() -> None:
     rel = ".claude-plugin/marketplace.json"
     marketplace = load(rel)
@@ -514,6 +533,7 @@ def main(argv: list[str] | None = None) -> int:
     check_registry(version, set(user_config))
     check_npm(version)
     check_npm_node_pin()
+    check_release_signing()
     check_dockerfile()
     check_example(version, set(user_config))
 

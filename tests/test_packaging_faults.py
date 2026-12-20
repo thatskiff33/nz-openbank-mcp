@@ -468,3 +468,37 @@ def test_release_node_pin_must_be_exact(checkout: Path) -> None:
     result = _check(checkout)
     assert result.returncode == 1
     assert "NPM_NODE_VERSION must pin an exact Node version" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ('COSIGN_VERSION: "3.1.6"', 'COSIGN_VERSION: "latest"', "COSIGN_VERSION must pin"),
+        ("COSIGN_SHA256: 318a99ade", "COSIGN_SHA256: X18a99ade", "COSIGN_SHA256 must pin"),
+        (
+            'dist/* signatures/* --repo "$GITHUB_REPOSITORY"',
+            'dist/* --repo "$GITHUB_REPOSITORY"',
+            "dist/* signatures/*",
+        ),
+        (
+            '$RUNNER_TEMP/cosign" | sha256sum',
+            '$RUNNER_TEMP/cosign" | cat',
+            "sha256sum --check --strict",
+        ),
+        (
+            'cosign verify-blob --bundle "signatures/',
+            'echo --bundle "signatures/',
+            "cosign verify-blob",
+        ),
+    ],
+)
+def test_release_must_sign_every_attached_file(
+    checkout: Path, old: str, new: str, message: str
+) -> None:
+    path = checkout / ".github/workflows/release.yml"
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    result = _check(checkout)
+    assert result.returncode == 1
+    assert message in result.stderr

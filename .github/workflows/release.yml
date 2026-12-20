@@ -4,9 +4,10 @@
 #   - Run by `workflow_dispatch` from a v* tag. With `publish` unset it is the
 #     TestPyPI and npm dry run. With `publish` set it publishes to PyPI and
 #     npm, then creates
-#     the GitHub Release as a draft, attaches the wheel, sdist and .mcpb, and
-#     publishes it. Releases are immutable once published, so assets must be
-#     attached while the release is still a draft.
+#     the GitHub Release as a draft, attaches the wheel, sdist and .mcpb with
+#     their signature and provenance files, and publishes it. Releases are
+#     immutable once published, so assets must be attached while the release
+#     is still a draft.
 #   - The tagged commit must be on main with a successful ci.yml push run.
 #   - PyPI, TestPyPI and npm authenticate via Trusted Publishing (OIDC); no
 #     API tokens are stored. See PUBLISHING.md for the one-time setup.
@@ -15,7 +16,10 @@
 #     publisher, so a token minted for one index is never accepted by the
 #     other. The npm launcher publishes only once PyPI serves the wheel it
 #     launches. The dry run checks the npm publish with --dry-run.
-#   - Release assets carry GitHub build provenance (`gh attestation verify`).
+#   - Release assets are signed with Sigstore (keyless, as this workflow at the
+#     tag) and carry SLSA build provenance. The `sign` job holds the OIDC token
+#     and cannot write to the repository; `github-release` can write and holds
+#     no OIDC token.
 #   - After PyPI, server.json goes to the MCP Registry, authenticated by
 #     GitHub OIDC for the io.github.thatskiff33/* namespace.
 
@@ -240,16 +244,113 @@ jobs:
           path: npm-tarball/
           if-no-files-found: error
 
-  github-release:
-    name: publish the GitHub Release with wheel, sdist and .mcpb
+  # Signs every file the Release attaches and attests their SLSA build
+  # provenance. It runs after the PyPI and npm publishes, so nothing reaches
+  # Sigstore's public transparency log or GitHub's attestation store until the
+  # reviewed publish has happened; neither can be taken back. It cannot write
+  # to the repository: it hands the signature and provenance files to
+  # github-release as an artifact, with a SHA-256 list of every file to attach
+  # as a job output.
+  sign:
+    name: sign and attest the wheel, sdist and .mcpb
     needs: [build, build-mcpb, publish, publish-npm]
     if: inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      contents: read
+      id-token: write # keyless Sigstore signing and the provenance attestation
+      attestations: write # store the provenance in GitHub's attestation store
+    outputs:
+      manifest: ${{ steps.manifest.outputs.manifest }}
+    steps:
+      - name: download package artefacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: download bundle artefact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mcpb
+          path: dist/
+
+      # From cosign's GitHub release, checked against a pinned SHA-256 (the
+      # linux-amd64 line of that release's cosign_checksums.txt).
+      - name: install cosign (pinned, checksum verified)
+        env:
+          COSIGN_VERSION: "3.1.6"
+          COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign" \
+            "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/cosign-bin"
+          install -m 0755 "$RUNNER_TEMP/cosign" "$RUNNER_TEMP/cosign-bin/cosign"
+          echo "$RUNNER_TEMP/cosign-bin" >> "$GITHUB_PATH"
+
+      # Each signature is a Sigstore bundle (certificate, signature and
+      # transparency log entry), checked straight away against this workflow's
+      # identity at the tag: once the release is published, a bad file can no
+      # longer be replaced.
+      - name: sign every release file
+        env:
+          CERT_ISSUER: https://token.actions.githubusercontent.com
+          CERT_IDENTITY: https://github.com/thatskiff33/nz-openbank-mcp/.github/workflows/release.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p signatures
+          for file in dist/*; do
+            name=$(basename -- "$file")
+            cosign sign-blob --yes --bundle "signatures/$name.sigstore.json" "$file"
+            cosign verify-blob --bundle "signatures/$name.sigstore.json" \
+              --certificate-oidc-issuer "$CERT_ISSUER" --certificate-identity "$CERT_IDENTITY" "$file"
+          done
+
+      # SLSA build provenance for every file, in one attestation, stored in
+      # GitHub's attestation store (so `gh attestation verify` finds it) and
+      # written to a file to attach as well.
+      - id: attest
+        name: attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      # The attestation file is JSON Lines, the form `gh attestation download`
+      # writes, under the in-toto bundle name OpenSSF Scorecard counts. The
+      # manifest lists every file github-release attaches, with its SHA-256.
+      - id: manifest
+        name: provenance file and manifest
+        env:
+          PROVENANCE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp -- "$PROVENANCE" "signatures/nz-openbank-mcp-${GITHUB_REF_NAME#v}.intoto.jsonl"
+          manifest=$(sha256sum -- dist/* signatures/*)
+          {
+            echo "manifest<<EOF_MANIFEST"
+            echo "$manifest"
+            echo "EOF_MANIFEST"
+          } >> "$GITHUB_OUTPUT"
+          { echo '```'; echo "$manifest"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: upload signature and provenance files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: signatures/
+          if-no-files-found: error
+
+  github-release:
+    name: publish the GitHub Release with wheel, sdist, .mcpb and signatures
+    needs: [build, build-mcpb, publish, publish-npm, sign]
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
       contents: write # create the Release and attach its assets
-      id-token: write # Sigstore signing for build provenance
-      attestations: write # store provenance for the wheel, sdist and .mcpb
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,10 +369,37 @@ jobs:
           name: mcpb
           path: dist/
 
-      - name: attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: download signature and provenance files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          subject-path: dist/*
+          name: signatures
+          path: signatures/
+
+      # Attach exactly the files the sign job signed, byte for byte: every line
+      # must be one SHA-256 and one plain file name, and the files on disk must
+      # be exactly the files listed.
+      - name: release files match the sign job's manifest
+        env:
+          MANIFEST: ${{ needs.sign.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$MANIFEST" > "$RUNNER_TEMP/manifest.sha256"
+          if grep -Evq '^[0-9a-f]{64}  (dist|signatures)/[A-Za-z0-9._+-]+$' "$RUNNER_TEMP/manifest.sha256"; then
+            echo "The sign job's manifest has an unexpected line." >&2
+            exit 1
+          fi
+          sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"
+          listed=$(cut -c67- "$RUNNER_TEMP/manifest.sha256" | LC_ALL=C sort)
+          present=$(find dist signatures -type f | LC_ALL=C sort)
+          if [ "$listed" != "$present" ]; then
+            echo "Files on disk differ from the sign job's manifest." >&2
+            diff <(echo "$listed") <(echo "$present") >&2 || true
+            exit 1
+          fi
+          for file in dist/*; do
+            test -f "signatures/$(basename -- "$file").sigstore.json"
+          done
+          test -f "signatures/nz-openbank-mcp-${GITHUB_REF_NAME#v}.intoto.jsonl"
 
       - name: download release notes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -284,7 +412,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+          gh release create "$GITHUB_REF_NAME" dist/* signatures/* --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file notes.md
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
