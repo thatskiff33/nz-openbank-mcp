@@ -102,11 +102,18 @@ def nz_today() -> date:
 
 
 def nz_day(value: str) -> date:
-    """NZ calendar day named by a YYYY-MM-DD string or an ISO 8601 timestamp."""
+    """NZ calendar day named by a YYYY-MM-DD string or an ISO 8601 timestamp.
+
+    Raises ValueError for text that is neither, or for a timestamp whose NZ
+    day falls outside the years 1 to 9999.
+    """
     text = value.strip()
     if _DATE_ONLY_RE.match(text):
         return date.fromisoformat(text)
-    return date.fromisoformat(local_date(parse_iso_date(text)))
+    try:
+        return date.fromisoformat(local_date(parse_iso_date(text)))
+    except OverflowError:
+        raise ValueError(f"timestamp {text!r} is out of range") from None
 
 
 def akahu_bound(value: str | None, *, end: bool) -> str | None:
@@ -130,9 +137,13 @@ def akahu_bound(value: str | None, *, end: bool) -> str | None:
             ) from None
         return text
     day = date.fromisoformat(text)
-    if end:
-        day += timedelta(days=1)
-    instant = datetime.combine(day, time(), NZ_TZ) - timedelta(milliseconds=1)
+    try:
+        if end:
+            day += timedelta(days=1)
+        instant = datetime.combine(day, time(), NZ_TZ) - timedelta(milliseconds=1)
+    except OverflowError:
+        # 0001-01-01 as a start and 9999-12-31 as an end fall outside datetime.
+        raise ValueError(f"date filter {text!r} is out of range") from None
     return instant.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 

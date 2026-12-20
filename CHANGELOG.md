@@ -38,6 +38,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
   follow "Sign Out Every Connector" in `docs/secrets-operations.md`, or
   rotate the JWT signing key if it may have leaked; every connector then
   needs to sign in again.
+- Date filters of `0001-01-01` as a start or `9999-12-31` as an end are now
+  refused with a clear "out of range" error instead of an internal overflow.
+  So is a `txn_search_transactions` `end_date`, given without `start_date`,
+  whose default 90-day window would begin before 0001-01-02 or that is a
+  timestamp whose NZ day falls outside the years 1 to 9999.
 - GitHub Releases now attach a Sigstore signature (`<file>.sigstore.json`) for
   the wheel, the sdist and the `.mcpb`, and one SLSA build provenance file
   (`nz-openbank-mcp-X.Y.Z.intoto.jsonl`) covering them. SECURITY.md has the
