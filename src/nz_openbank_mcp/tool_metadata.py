@@ -23,8 +23,8 @@ REFRESH_ANNOTATIONS = ToolAnnotations(
     open_world_hint=False,
 )
 
-# Reaches outside the user's data (a support agent, a bank identity check),
-# and each call is a new request.
+# Reaches outside the user's data (a support agent, an Akahu name check that may
+# be charged), and each call is a new request.
 OPEN_WORLD_WRITE_ANNOTATIONS = ToolAnnotations(
     read_only_hint=False,
     destructive_hint=False,

@@ -6,6 +6,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+- `txn_get_transactions` matches `category` ignoring case. The category name
+  must still match in full.
+- Tool descriptions name the tools as hosts expose them (for example
+  `txn_get_transactions`). They also say what `txn_get_transactions` returns
+  without dates: all available history, in an order Akahu does not document.
+  They say that a `txn_search_transactions` timestamp `start_date` is an
+  exclusive lower bound, and they state Akahu's refresh rest period and
+  name-check charges, replacing wording that blamed the bank.
 - The minimum `dnspython` is now 2.9.2, which keeps a release with a known
   vulnerability out of plugin, Desktop Extension and `uvx` launches.
 
