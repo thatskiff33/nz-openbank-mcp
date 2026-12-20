@@ -15,10 +15,15 @@ from starlette.testclient import TestClient
 
 from nz_openbank_mcp import http_auth
 from nz_openbank_mcp.config import DEFAULT_ALLOWED_REDIRECT_URIS, McpHttpConfig, McpOAuthConfig
-from nz_openbank_mcp.http_auth import AllowlistedGoogleOAuthProvider, durable_client_storage
+from nz_openbank_mcp.http_auth import (
+    AllowlistedGoogleOAuthProvider,
+    durable_client_storage,
+)
 from tests.conftest import STATE_DIR
 
 SIGNING_KEY = "jwt_signing_key_test_0123456789abcdef"
+STATE_KEY = "state_encryption_key_test_0123456789abcdef"
+NEW_STATE_KEY = "rotated_state_key_test_0123456789abcdef"
 
 
 def _oauth_config(**overrides: Any) -> McpOAuthConfig:
@@ -28,6 +33,7 @@ def _oauth_config(**overrides: Any) -> McpOAuthConfig:
         "public_base_url": "https://mcp.example.com/openbank-mcp",
         "allowed_users": "owner@example.com",
         "jwt_signing_key": SIGNING_KEY,
+        "state_encryption_key": STATE_KEY,
         "state_dir": STATE_DIR,
     }
     values.update(overrides)
@@ -246,14 +252,14 @@ def test_signing_key_does_not_depend_on_client_secret() -> None:
     assert first._jwt_signing_key == rotated._jwt_signing_key
 
 
-async def test_durable_storage_persists_and_rotates(tmp_path: Path) -> None:
-    store = durable_client_storage(tmp_path, SIGNING_KEY)
+async def test_durable_storage_persists_and_unknown_key_reads_as_miss(tmp_path: Path) -> None:
+    store = durable_client_storage(tmp_path, [STATE_KEY])
     await store.put(key="client-1", value={"client_id": "client-1"}, collection="clients")
 
-    reopened = durable_client_storage(tmp_path, SIGNING_KEY)
+    reopened = durable_client_storage(tmp_path, [STATE_KEY])
     assert await reopened.get(key="client-1", collection="clients") == {"client_id": "client-1"}
 
-    rotated = durable_client_storage(tmp_path, "rotated_signing_key_0123456789abcdef")
+    rotated = durable_client_storage(tmp_path, [NEW_STATE_KEY])
     assert await rotated.get(key="client-1", collection="clients") is None
 
     directory = tmp_path / "oauth-proxy"
@@ -261,6 +267,391 @@ async def test_durable_storage_persists_and_rotates(tmp_path: Path) -> None:
         assert stat.S_IMODE(directory.stat().st_mode) == 0o700
     stored = b"".join(p.read_bytes() for p in directory.rglob("*") if p.is_file())
     assert b'client-1"}' not in stored
+
+
+async def test_previous_state_key_reads_while_writes_use_current(tmp_path: Path) -> None:
+    old = durable_client_storage(tmp_path, [STATE_KEY])
+    await old.put(key="before", value={"v": 1}, collection="clients")
+
+    overlap = durable_client_storage(tmp_path, [NEW_STATE_KEY, STATE_KEY])
+    assert await overlap.get(key="before", collection="clients") == {"v": 1}
+    await overlap.put(key="after", value={"v": 2}, collection="clients")
+
+    current_only = durable_client_storage(tmp_path, [NEW_STATE_KEY])
+    assert await current_only.get(key="after", collection="clients") == {"v": 2}
+    assert await current_only.get(key="before", collection="clients") is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"state_encryption_key": "short"}, "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY of at least"),
+        ({"state_encryption_key": "k" * 48}, "STATE_ENCRYPTION_KEY looks low-entropy"),
+        ({"state_encryption_key": SIGNING_KEY}, "must differ from NZ_OPENBANK_MCP_JWT"),
+        ({"state_encryption_key_previous": "short"}, "_PREVIOUS of at least"),
+        ({"state_encryption_key_previous": "p" * 48}, "_PREVIOUS looks low-entropy"),
+        ({"state_encryption_key_previous": f" {STATE_KEY}\n"}, "_PREVIOUS must differ"),
+    ],
+)
+def test_state_encryption_keys_validated(overrides: dict[str, str], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _oauth_config(**overrides)
+
+
+def test_state_encryption_keys_hidden_from_repr() -> None:
+    cfg = _oauth_config(state_encryption_key=NEW_STATE_KEY, state_encryption_key_previous=STATE_KEY)
+
+    assert NEW_STATE_KEY not in repr(cfg)
+    assert STATE_KEY not in repr(cfg)
+
+
+@pytest.mark.parametrize("value", ["", "  \n"])
+def test_oauth_refuses_to_start_without_a_state_key(value: str) -> None:
+    with pytest.raises(ValidationError) as excinfo:
+        _oauth_config(state_encryption_key=value, state_encryption_key_previous=SIGNING_KEY)
+
+    message = str(excinfo.value)
+    assert "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY is required for HTTP oauth mode" in message
+    assert "set NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS to the current" in message
+    assert "Upgrading in CHANGELOG.md" in message
+
+
+def test_state_keys_are_stripped_and_newest_first() -> None:
+    cfg = _oauth_config(
+        state_encryption_key=f" {NEW_STATE_KEY}\n", state_encryption_key_previous=f"{STATE_KEY} "
+    )
+
+    assert cfg.state_encryption_keys == [NEW_STATE_KEY, STATE_KEY]
+    assert _oauth_config().state_encryption_keys == [STATE_KEY]
+
+
+def test_storage_rejects_a_bare_string_of_keys(tmp_path: Path) -> None:
+    with pytest.raises(TypeError, match="not a single str"):
+        durable_client_storage(tmp_path, STATE_KEY)
+
+
+async def test_entries_written_with_the_signing_key_read_after_upgrade(tmp_path: Path) -> None:
+    import base64
+    import json
+
+    from cryptography.fernet import Fernet
+    from fastmcp.server.auth.jwt_issuer import derive_jwt_key
+    from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+
+    # The store as released versions built it from the signing key, spelled out
+    # here so a change to the salt or derivation cannot pass unnoticed.
+    released = Fernet(
+        derive_jwt_key(low_entropy_material=SIGNING_KEY, salt="nz-openbank-mcp-oauth-storage")
+    )
+    files = durable_client_storage(tmp_path, [SIGNING_KEY])._files
+    old = FernetEncryptionWrapper(key_value=files, fernet=released)
+    await old.put(key="client-1", value={"client_id": "client-1"}, collection="clients")
+
+    upgraded = durable_client_storage(tmp_path, [STATE_KEY, SIGNING_KEY])
+    assert await upgraded.get(key="client-1", collection="clients") == {"client_id": "client-1"}
+
+    (entry,) = (tmp_path / "oauth-proxy").glob("*/*.json")
+    token = base64.b64decode(json.loads(entry.read_text())["value"]["__encrypted_data__"])
+    assert json.loads(released.decrypt(token)) == {"client_id": "client-1"}
+
+
+def _rotate(state_dir: Path, keys: list[str]) -> Any:
+    return durable_client_storage(state_dir, keys).rotate_entries()
+
+
+def _put_signed_in_state(mcp: Any) -> str:
+    """Register a client, then store a short-lived entry as a sign-in does."""
+    import asyncio
+
+    client_id = _register_client(mcp)
+    storage = mcp.auth._client_storage
+    asyncio.run(
+        storage.put(key="txn-1", value={"v": 1}, collection="mcp-oauth-transactions", ttl=900)
+    )
+    return client_id
+
+
+def _entry_files(state_dir: Path) -> dict[Path, dict[str, Any]]:
+    import json
+
+    return {
+        path: json.loads(path.read_text())
+        for path in sorted((state_dir / "oauth-proxy").rglob("*.json"))
+        if not path.name.endswith("-info.json")
+    }
+
+
+def _register_client(mcp: Any) -> str:
+    cfg = McpHttpConfig(auth_mode="oauth")
+    app = mcp.http_app(path=cfg.path, transport="streamable-http")
+    with TestClient(app) as client:
+        response = client.post(
+            "/register",
+            json={
+                "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+        )
+    return str(response.json()["client_id"])
+
+
+def test_migration_from_signing_key_keeps_registrations(
+    fake_env: None, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import asyncio
+    import logging
+
+    from nz_openbank_mcp.server import build_http_server
+
+    cfg = McpHttpConfig(auth_mode="oauth")
+    released = build_http_server(
+        cfg,
+        _oauth_config(state_dir=str(tmp_path)),
+        oauth_client_storage=durable_client_storage(tmp_path, [SIGNING_KEY]),
+    )
+    before = _put_signed_in_state(released)
+    stored = _entry_files(tmp_path)
+    assert len(stored) == 2
+
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        migrated = build_http_server(
+            cfg,
+            _oauth_config(
+                state_dir=str(tmp_path), state_encryption_key_previous=f" {SIGNING_KEY}\n"
+            ),
+        )
+    assert "re-encrypted 2 entries in NZ_OPENBANK_MCP_STATE_DIR" in caplog.text
+    assert "0 were already current" in caplog.text
+    assert "STATE_ENCRYPTION_KEY_PREVIOUS can now be removed" in caplog.text
+    assert "could not be decrypted" not in caplog.text
+    assert asyncio.run(migrated.auth.get_client(before)) is not None  # type: ignore[union-attr]
+    after = _register_client(migrated)
+
+    # After the restart that logged the rotation, the new key alone reads everything.
+    state_only = durable_client_storage(tmp_path, [STATE_KEY])
+    for client_id in (before, after):
+        found = asyncio.run(state_only.get(key=client_id, collection="mcp-oauth-proxy-clients"))
+        assert found is not None
+    assert asyncio.run(state_only.get(key="txn-1", collection="mcp-oauth-transactions")) == {"v": 1}
+    signing_only = durable_client_storage(tmp_path, [SIGNING_KEY])
+    assert asyncio.run(signing_only.get(key=before, collection="mcp-oauth-proxy-clients")) is None
+
+    rotated = _entry_files(tmp_path)
+    for path, entry in stored.items():
+        if os.name == "posix":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        new = rotated[path]
+        assert new["value"]["__encrypted_data__"] != entry["value"]["__encrypted_data__"]
+        assert {k: v for k, v in new.items() if k != "value"} == {
+            k: v for k, v in entry.items() if k != "value"
+        }
+    assert any("expires_at" in entry for entry in rotated.values())
+
+
+async def test_rotation_leaves_current_and_undecryptable_entries_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await durable_client_storage(tmp_path, [STATE_KEY]).put(
+        key="current", value={"v": 1}, collection="clients"
+    )
+    await durable_client_storage(tmp_path, ["unrelated_key_test_0123456789abcdefgh"]).put(
+        key="lost", value={"v": 2}, collection="clients"
+    )
+    root = tmp_path / "oauth-proxy"
+    collection = root / "S_clients"
+    collection.mkdir()
+    (collection / "broken.json").write_text("{not json")
+    (collection / "plain.json").write_text('{"value": {"v": 3}}')
+    (collection / "listed.json").write_text("[]")
+    (collection / "unreadable.json").write_text("{}")
+    (collection / "folder.json").mkdir()
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    read_text = Path.read_text
+
+    def refuse_one(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.name == "unreadable.json":
+            raise PermissionError(13, "Permission denied")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse_one)
+    rotation = _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY])
+
+    assert (rotation.rotated, rotation.current) == (1, 0)
+    assert (rotation.undecryptable, rotation.unencrypted) == (4, 1)
+    changed = [path for path, data in before.items() if path.read_bytes() != data]
+    assert len(changed) == 1
+
+    again = _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY])
+    assert (again.rotated, again.current, again.undecryptable) == (0, 1, 4)
+    assert sorted(p.name for p in collection.iterdir()) == [
+        "broken.json",
+        "folder.json",
+        "listed.json",
+        "plain.json",
+        "unreadable.json",
+    ]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need privileges on Windows")
+async def test_rotation_reads_only_files_the_store_reads(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    await durable_client_storage(outside, [STATE_KEY]).put(
+        key="k", value={"v": 1}, collection="clients"
+    )
+    (target,) = _entry_files(outside)
+    original = target.read_bytes()
+    root = tmp_path / "state" / "oauth-proxy"
+    (root / "S_links").mkdir(parents=True)
+    (root / "S_links" / "link.json").symlink_to(target)
+    (root / "S_linked_dir").symlink_to(target.parent, target_is_directory=True)
+    (root / "S_nested" / "deeper").mkdir(parents=True)
+    (root / "S_nested" / "deeper" / "entry.json").write_bytes(original)
+    (root / "stray.json").write_bytes(original)
+    # A temp file left by an interrupted write, holding an old-key entry.
+    (root / "S_links" / "leftover.tmp").write_bytes(original)
+
+    rotation = _rotate(tmp_path / "state", [NEW_STATE_KEY, STATE_KEY])
+
+    assert (rotation.rotated, rotation.current, rotation.undecryptable) == (0, 0, 0)
+    assert (root / "S_links" / "link.json").is_symlink()
+    assert target.read_bytes() == original
+    assert (root / "S_nested" / "deeper" / "entry.json").read_bytes() == original
+    assert (root / "stray.json").read_bytes() == original
+    assert (root / "S_links" / "leftover.tmp").read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directory fsync is POSIX-only")
+async def test_rotation_flushes_the_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nz_openbank_mcp import http_auth
+
+    await durable_client_storage(tmp_path, [STATE_KEY]).put(
+        key="k", value={"v": 1}, collection="clients"
+    )
+    (path,) = _entry_files(tmp_path)
+    flushed: list[int] = []
+    real_fsync = os.fsync
+
+    def recording_fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            flushed.append(os.fstat(fd).st_ino)
+        real_fsync(fd)
+
+    monkeypatch.setattr(http_auth.os, "fsync", recording_fsync)
+    assert _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY]).rotated == 1
+
+    assert flushed == [path.parent.stat().st_ino]
+
+
+def test_wrong_previous_key_is_not_reported_as_done(
+    fake_env: None, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import asyncio
+    import logging
+
+    from nz_openbank_mcp.server import build_http_server
+
+    asyncio.run(
+        durable_client_storage(tmp_path, [SIGNING_KEY]).put(
+            key="old", value={"v": 1}, collection="clients"
+        )
+    )
+    collection = tmp_path / "oauth-proxy" / "S_clients"
+    collection.mkdir()
+    (collection / "plain.json").write_text('{"value": {"v": 2}}')
+
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        build_http_server(
+            McpHttpConfig(auth_mode="oauth"),
+            _oauth_config(state_dir=str(tmp_path), state_encryption_key_previous=NEW_STATE_KEY),
+        )
+
+    assert "re-encrypted 0 entries" in caplog.text
+    assert "can now be removed" not in caplog.text
+    assert "1 entries in NZ_OPENBANK_MCP_STATE_DIR could not be decrypted" in caplog.text
+    assert "check its value before removing it" in caplog.text
+    assert "When upgrading from a release before" not in caplog.text
+    assert "1 entries in NZ_OPENBANK_MCP_STATE_DIR are not encrypted" in caplog.text
+
+
+def test_undecryptable_entries_warn_without_a_previous_key(
+    fake_env: None, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import asyncio
+    import logging
+
+    from nz_openbank_mcp.server import build_http_server
+
+    asyncio.run(
+        durable_client_storage(tmp_path, [SIGNING_KEY]).put(
+            key="old", value={"v": 1}, collection="clients"
+        )
+    )
+
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        build_http_server(McpHttpConfig(auth_mode="oauth"), _oauth_config(state_dir=str(tmp_path)))
+
+    assert (
+        "1 entries in NZ_OPENBANK_MCP_STATE_DIR could not be decrypted with the configured keys"
+        in caplog.text
+    )
+    assert "re-encrypted" not in caplog.text
+    assert "check its value" not in caplog.text
+    assert (
+        "When upgrading from a release before NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY, set "
+        "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS to the signing key and restart."
+        in caplog.text
+    )
+
+
+def test_single_state_key_startup_logs_nothing(
+    fake_env: None, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import asyncio
+    import logging
+
+    from nz_openbank_mcp.server import build_http_server
+
+    asyncio.run(
+        durable_client_storage(tmp_path, [STATE_KEY]).put(
+            key="ok", value={"v": 1}, collection="clients"
+        )
+    )
+    before = {path: path.read_bytes() for path in _entry_files(tmp_path)}
+
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        build_http_server(McpHttpConfig(auth_mode="oauth"), _oauth_config(state_dir=str(tmp_path)))
+
+    assert "STATE_DIR" not in caplog.text
+    assert {path: path.read_bytes() for path in _entry_files(tmp_path)} == before
+
+
+async def test_rotation_write_is_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nz_openbank_mcp import http_auth
+
+    await durable_client_storage(tmp_path, [STATE_KEY]).put(
+        key="k", value={"v": 1}, collection="clients"
+    )
+    (path,) = _entry_files(tmp_path)
+    original = path.read_bytes()
+    replaced: list[tuple[str, str]] = []
+
+    def failing_replace(src: str, dst: object) -> None:
+        replaced.append((src, str(dst)))
+        raise OSError("disk full")
+
+    monkeypatch.setattr(http_auth.os, "replace", failing_replace)
+    with pytest.raises(OSError, match="disk full"):
+        _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY])
+
+    assert path.read_bytes() == original
+    assert list(path.parent.iterdir()) == [path]
+    (src, dst) = replaced[0]
+    assert Path(src).parent == path.parent
+    assert dst == str(path)
 
 
 def test_http_server_uses_durable_storage_by_default(fake_env: None, tmp_path: Path) -> None:
@@ -407,13 +798,13 @@ def test_unwritable_state_dir_names_the_setting(tmp_path: Path) -> None:
     blocker.write_text("")
 
     with pytest.raises(ValueError, match="NZ_OPENBANK_MCP_STATE_DIR is not writable"):
-        durable_client_storage(blocker, SIGNING_KEY)
+        durable_client_storage(blocker, [SIGNING_KEY])
 
 
 async def test_cull_removes_expired_state_files(tmp_path: Path) -> None:
     import asyncio
 
-    store = durable_client_storage(tmp_path, SIGNING_KEY)
+    store = durable_client_storage(tmp_path, [SIGNING_KEY])
     await store.put(key="gone", value={"v": 1}, collection="mcp-authorization-codes", ttl=0.05)
     await store.put(key="kept", value={"v": 2}, collection="mcp-authorization-codes", ttl=600)
     await asyncio.sleep(0.1)
@@ -512,6 +903,18 @@ async def test_allowed_account_proceeds_to_the_exchange(monkeypatch: pytest.Monk
 
     assert token.access_token == "issued"
     codes.delete.assert_not_awaited()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+async def test_rotation_keeps_the_file_mode(tmp_path: Path) -> None:
+    await durable_client_storage(tmp_path, [STATE_KEY]).put(
+        key="k", value={"v": 1}, collection="clients"
+    )
+    (path,) = _entry_files(tmp_path)
+    path.chmod(0o640)
+
+    assert _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY]).rotated == 1
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
 
 
 class _GoogleRefresh:
@@ -758,7 +1161,7 @@ async def _registered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[AllowlistedGoogleOAuthProvider, Any, Any]:
     """A provider on durable storage with one client registered under a 60 s TTL."""
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     provider = _provider(client_storage=storage)
     monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 60)
     await provider.register_client(_client_info("connector"))
@@ -864,7 +1267,7 @@ async def test_upstream_client_id_is_not_persisted(
     from fastmcp.server.auth.providers.google import GoogleProvider
     from mcp.shared.auth import OAuthToken
 
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     provider = _provider(client_storage=storage)
     monkeypatch.setattr(
         GoogleProvider,
@@ -950,7 +1353,7 @@ async def test_expired_registrations_do_not_count_towards_the_limit(
     import asyncio
 
     monkeypatch.setattr(http_auth, "MAX_CLIENT_REGISTRATIONS", 2)
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     provider = _provider(client_storage=storage)
     monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 0.05)
     await provider.register_client(_client_info("old-1"))
@@ -973,7 +1376,7 @@ async def test_concurrent_registrations_cannot_overshoot_the_limit(
     from mcp.server.auth.provider import RegistrationError
 
     monkeypatch.setattr(http_auth, "MAX_CLIENT_REGISTRATIONS", 5)
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     provider = _provider(client_storage=storage)
 
     results = await asyncio.gather(
@@ -1049,7 +1452,7 @@ def test_an_unreadable_registration_file_counts_as_live(
 
 
 async def test_a_stray_registration_file_does_not_break_registration(tmp_path: Path) -> None:
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     _write_bad_files(storage._registrations)
     provider = _provider(client_storage=storage)
 
@@ -1071,7 +1474,7 @@ async def _legacy_registration(storage: Any, key: str) -> None:
 async def test_bad_files_do_not_stop_older_registrations_getting_an_expiry(
     tmp_path: Path,
 ) -> None:
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     await _legacy_registration(storage, "legacy-1")
     await _legacy_registration(storage, "legacy-2")
     _write_bad_files(storage._registrations)
@@ -1090,7 +1493,7 @@ async def test_bad_files_do_not_stop_older_registrations_getting_an_expiry(
 async def test_a_failed_rewrite_leaves_the_file_and_no_temporary_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     await _legacy_registration(storage, "legacy")
     (before,) = storage._registrations.glob("*.json")
     original = before.read_bytes()
@@ -1108,7 +1511,7 @@ async def test_a_failed_rewrite_leaves_the_file_and_no_temporary_file(
 async def test_setting_an_expiry_syncs_the_file_before_replacing_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     await _legacy_registration(storage, "legacy")
     calls: list[str] = []
     fsync, replace = http_auth.os.fsync, http_auth.os.replace
@@ -1130,7 +1533,7 @@ async def test_setting_an_expiry_syncs_the_file_before_replacing_it(
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 async def test_setting_an_expiry_keeps_the_file_mode(tmp_path: Path) -> None:
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     await _legacy_registration(storage, "legacy")
     (path,) = storage._registrations.glob("*.json")
     path.chmod(0o640)
@@ -1143,7 +1546,7 @@ async def test_setting_an_expiry_keeps_the_file_mode(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need extra rights on Windows")
 async def test_setting_an_expiry_skips_symlinks(tmp_path: Path) -> None:
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     storage._registrations.mkdir(parents=True, exist_ok=True)
     target = tmp_path / "elsewhere.json"
     target.write_text('{"value": {}}')
@@ -1159,7 +1562,7 @@ async def test_setting_an_expiry_skips_symlinks(tmp_path: Path) -> None:
 async def test_registrations_from_before_the_ttl_are_given_one(tmp_path: Path) -> None:
     from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     collection = http_auth.CLIENT_REGISTRATION_COLLECTION
     # Write as the store did before registrations had a TTL.
     await FernetEncryptionWrapper.put(storage, key="legacy", value={"v": 1}, collection=collection)
@@ -1185,7 +1588,7 @@ async def test_server_start_gives_older_registrations_an_expiry(
 
     from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
-    storage = durable_client_storage(tmp_path, SIGNING_KEY)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
     await FernetEncryptionWrapper.put(
         storage, key="legacy", value={"v": 1}, collection=http_auth.CLIENT_REGISTRATION_COLLECTION
     )
@@ -1207,7 +1610,7 @@ async def test_server_start_gives_older_registrations_an_expiry(
 
 
 async def test_bulk_registration_writes_get_the_ttl(tmp_path: Path) -> None:
-    store = durable_client_storage(tmp_path, SIGNING_KEY)
+    store = durable_client_storage(tmp_path, [STATE_KEY])
     await store.put_many(
         keys=["c"], values=[{"v": 1}], collection=http_auth.CLIENT_REGISTRATION_COLLECTION
     )
@@ -1220,7 +1623,7 @@ async def test_bulk_registration_writes_get_the_ttl(tmp_path: Path) -> None:
 
 
 async def test_an_explicit_registration_ttl_is_kept(tmp_path: Path) -> None:
-    store = durable_client_storage(tmp_path, SIGNING_KEY)
+    store = durable_client_storage(tmp_path, [STATE_KEY])
     collection = http_auth.CLIENT_REGISTRATION_COLLECTION
     await store.put(key="one", value={"v": 1}, collection=collection, ttl=5)
     await store.put_many(keys=["many"], values=[{"v": 2}], collection=collection, ttl=5)
@@ -1272,3 +1675,103 @@ async def test_a_url_client_id_is_never_fetched(
     assert authorize.status_code == 400
     assert not document.called
     fetch.assert_not_awaited()
+
+
+async def test_key_rotation_then_expiry_pass_keep_a_legacy_registration(tmp_path: Path) -> None:
+    import json
+
+    # A registration from before both changes: signing-key encryption, no expiry.
+    old = durable_client_storage(tmp_path, [SIGNING_KEY])
+    await _legacy_registration(old, "legacy")
+    (path,) = old._registrations.glob("*.json")
+    assert "expires_at" not in json.loads(path.read_text())
+
+    # Server build: re-encrypt under the state key, leaving the expiry alone.
+    migrating = durable_client_storage(tmp_path, [STATE_KEY, SIGNING_KEY])
+    assert migrating.rotate_entries().rotated == 1
+    assert "expires_at" not in json.loads(path.read_text())
+
+    # Lifespan: the expiry pass then adds the TTL and keeps the new ciphertext.
+    rotated = json.loads(path.read_text())["value"]
+    assert await migrating.expire_legacy_registrations() == 1
+    entry = json.loads(path.read_text())
+    assert entry["value"] == rotated
+    assert entry["expires_at"]
+
+    state_only = durable_client_storage(tmp_path, [STATE_KEY])
+    assert await state_only.get(
+        key="legacy", collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    ) == {"v": "legacy"}
+    assert await _registration_ttl(state_only, "legacy") == pytest.approx(
+        http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60
+    )
+
+
+async def test_rotating_the_signing_key_ends_sessions_while_state_stays_readable() -> None:
+    import time
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.oauth_proxy.models import ClientCode
+    from mcp.server.auth.provider import AuthorizationCode, TokenError
+    from mcp.shared.auth import OAuthClientInformationFull
+    from pydantic import AnyUrl
+
+    # The state key is unchanged, so both providers read the same stored state.
+    storage = MemoryStore()
+
+    def provider_with(signing_key: str) -> Any:
+        provider = _provider(jwt_signing_key=signing_key, client_storage=storage)
+        provider.get_routes("/mcp")
+        provider._token_validator.verify_token = AsyncMock(
+            return_value=_access("owner@example.com")
+        )
+        return provider
+
+    before = provider_with(SIGNING_KEY)
+    now = int(time.time())
+    client = OAuthClientInformationFull(
+        client_id="connector", redirect_uris=[AnyUrl("http://localhost:3000/callback")]
+    )
+    await before._code_store.put(
+        key="c1",
+        value=ClientCode(
+            code="c1",
+            client_id="connector",
+            redirect_uri="http://localhost:3000/callback",
+            code_challenge=None,
+            code_challenge_method="S256",
+            scopes=["openid", "email", "profile"],
+            idp_tokens={
+                "access_token": "g-access",
+                "refresh_token": "g-refresh",
+                "expires_in": 3599,
+                "token_type": "Bearer",
+            },
+            expires_at=now + 300,
+            created_at=now,
+        ),
+        ttl=300,
+    )
+    signed = await before.exchange_authorization_code(
+        client,
+        AuthorizationCode(
+            code="c1",
+            scopes=["openid", "email", "profile"],
+            expires_at=now + 300,
+            client_id="connector",
+            code_challenge="unused",
+            redirect_uri=AnyUrl("http://localhost:3000/callback"),
+            redirect_uri_provided_explicitly=True,
+        ),
+    )
+    assert signed.refresh_token is not None
+
+    unchanged = provider_with(SIGNING_KEY)
+    assert await unchanged.load_access_token(signed.access_token) is not None
+
+    rotated = provider_with("rotated_signing_key_test_0123456789abcdef")
+    assert await rotated.load_access_token(signed.access_token) is None
+    stored = await rotated.load_refresh_token(client, signed.refresh_token)
+    assert stored is not None  # the state itself is still readable
+    with pytest.raises(TokenError):
+        await rotated.exchange_refresh_token(client, stored, stored.scopes)

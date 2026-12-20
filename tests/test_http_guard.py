@@ -25,6 +25,7 @@ def _oauth_config() -> Any:
         public_base_url=f"https://{PUBLIC_HOST}/openbank-mcp",
         allowed_users="owner@example.com",
         jwt_signing_key=SecretStr("jwt-signing-key-0123456789abcdef0123456789"),
+        state_encryption_key=SecretStr("state-encryption-key-0123456789abcdef012345"),
         state_dir=STATE_DIR,
     )
 
@@ -246,6 +247,7 @@ def test_oauth_public_base_url_host_must_be_plain(url: str) -> None:
             public_base_url=url,
             allowed_users="owner@example.com",
             jwt_signing_key=SecretStr("jwt-signing-key-0123456789abcdef0123456789"),
+            state_encryption_key=SecretStr("state-encryption-key-0123456789abcdef012345"),
             state_dir=STATE_DIR,
         )
 

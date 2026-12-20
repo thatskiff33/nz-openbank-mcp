@@ -56,6 +56,7 @@ NZ_OPENBANK_MCP_ALLOWED_USERS=you@example.com
 # Or, for Google Workspace accounts only:
 # NZ_OPENBANK_MCP_ALLOWED_DOMAINS=example.com
 NZ_OPENBANK_MCP_JWT_SIGNING_KEY=REPLACE_WITH_OUTPUT_OF_openssl_rand_base64_48
+NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY=REPLACE_WITH_A_SECOND_OUTPUT_OF_openssl_rand_base64_48
 NZ_OPENBANK_MCP_HTTP_HOST=127.0.0.1
 NZ_OPENBANK_MCP_HTTP_PORT=8091
 NZ_OPENBANK_MCP_HTTP_PATH=/mcp
@@ -79,9 +80,9 @@ OAuth mode refuses to start without these:
 
 - `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`: at least 32 bytes with at least 10
   distinct characters. Signs the tokens the
-  server issues to connectors and encrypts stored client registrations. It is
-  independent of the Google client secret, so rotating that secret does not
-  log anyone out. Generate it with `openssl rand -base64 48`.
+  server issues to connectors. It is independent of the Google client secret,
+  so rotating that secret does not log anyone out. Generate it with
+  `openssl rand -base64 48`.
 - `NZ_OPENBANK_MCP_STATE_DIR`: absolute directory for encrypted client
   registrations and the upstream Google tokens behind issued sessions.
   `nz-openbank-http.service` sets it to `/var/lib/nz-openbank-http` and creates
@@ -91,6 +92,20 @@ OAuth mode refuses to start without these:
   refresh. At most 500 unexpired registrations are kept: once there are 500,
   `/register` refuses new clients until older registrations expire, and
   connectors already registered keep working.
+- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`: encrypts everything in the state
+  directory. Same length and character rules as the signing key, and it must
+  differ from it. Generate it separately with `openssl rand -base64 48`.
+
+Set only while rotating:
+
+- `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS`: the former state encryption
+  key. At startup the server re-encrypts every entry this key decrypts with the
+  current key and logs how many it moved, so it can be removed after that
+  restart. [Secrets operations](secrets-operations.md) has the rotation steps.
+
+At every OAuth startup the server also logs a warning with the number of
+stored entries that none of the configured keys decrypts. Those read as
+missing, so their clients register and sign in again.
 
 Connector sessions last `NZ_OPENBANK_MCP_SESSION_DAYS` days from the Google
 sign-in (a whole number from 1 to 90, default 30; any other value stops the
@@ -206,6 +221,15 @@ Official Google references:
 - https://support.google.com/cloud/answer/6158849
 - https://support.google.com/cloud/answer/13461325
 - https://support.google.com/cloud/answer/15549945
+
+Before installing the service, create the service user, install a checkout
+into `/opt/nz-openbank-mcp` (the unit runs
+`/opt/nz-openbank-mcp/.venv/bin/nz-openbank-mcp-http`) and install
+`/etc/nz-openbank-mcp/nz-openbank.env`, as described in
+[`deploy/linux-systemd/README.md`](../deploy/linux-systemd/README.md#install-commands).
+The tunnel-client and tunnel service steps there are not needed for HTTPS.
+Install `/etc/nz-openbank-mcp/nz-openbank-http.env` as in
+[Public HTTPS Service](../deploy/linux-systemd/README.md#public-https-service).
 
 ## Systemd Service
 

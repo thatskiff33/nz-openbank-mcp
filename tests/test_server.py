@@ -35,6 +35,7 @@ def _oauth_config() -> Any:
         public_base_url="https://mcp.example.com/openbank-mcp",
         allowed_users="owner@example.com",
         jwt_signing_key=SIGNING_KEY,
+        state_encryption_key="state_encryption_key_test_0123456789abcdef",
         state_dir=STATE_DIR,
     )
 
@@ -215,6 +216,9 @@ def test_http_server_oauth_mode_loads_oauth_env(
     )
     monkeypatch.setenv("NZ_OPENBANK_MCP_ALLOWED_USERS", "owner@example.com")
     monkeypatch.setenv("NZ_OPENBANK_MCP_JWT_SIGNING_KEY", SIGNING_KEY)
+    monkeypatch.setenv(
+        "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY", "state_encryption_key_test_0123456789abcdef"
+    )
     monkeypatch.setenv("NZ_OPENBANK_MCP_STATE_DIR", STATE_DIR)
 
     mcp = build_http_server(
@@ -1072,10 +1076,11 @@ def test_http_server_culls_only_durable_storage(
         public_base_url="https://mcp.example.com/openbank-mcp",
         allowed_users="owner@example.com",
         jwt_signing_key="jwt_signing_key_test_0123456789abcdef",
+        state_encryption_key="state_encryption_key_test_0123456789abcdef",
         state_dir=str(tmp_path),
     )
     cfg = McpHttpConfig(auth_mode="oauth")
-    durable = durable_client_storage(tmp_path, "jwt_signing_key_test_0123456789abcdef")
+    durable = durable_client_storage(tmp_path, ["state_encryption_key_test_0123456789abcdef"])
     server_mod.build_http_server(cfg, oauth, oauth_client_storage=durable)
     server_mod.build_http_server(cfg, oauth, oauth_client_storage=MemoryStore())
     assert seen == [durable, None]
