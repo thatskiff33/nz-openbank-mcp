@@ -625,3 +625,116 @@ def test_release_must_sign_every_attached_file(
     result = _check(checkout)
     assert result.returncode == 1
     assert message in result.stderr
+
+
+GITHUB_RELEASE_PERMISSIONS = (
+    "    permissions:\n      contents: write # create the Release and attach its assets\n"
+)
+MANIFEST_STEP = "      - name: release files match the sign job's manifest\n"
+
+# Ways around a naive parser: flow-style, quoted or workflow-level permissions,
+# other conditions, set +e, a shell override and needles hidden in comments.
+# Each edit's old text must occur exactly once.
+RELEASE_PARSER_FAULTS = [
+    pytest.param(
+        [(MANIFEST_STEP, MANIFEST_STEP + "        if: ${{ !inputs.publish }}\n")],
+        "github-release must have no condition but if: inputs.publish",
+        id="step-if-not-publish",
+    ),
+    pytest.param(
+        [(GITHUB_RELEASE_PERMISSIONS, "    permissions: { contents: write, id-token: write }\n")],
+        "job github-release must list permissions one per line",
+        id="flow-style-permissions",
+    ),
+    pytest.param(
+        [
+            (GITHUB_RELEASE_PERMISSIONS, ""),
+            (
+                "permissions:\n  contents: read\n\n",
+                "permissions:\n  contents: write\n  id-token: write\n\n",
+            ),
+        ],
+        "workflow-level permissions must be exactly contents: read",
+        id="workflow-level-write",
+    ),
+    pytest.param(
+        [
+            (
+                "        env:\n          MANIFEST: ${{ needs.sign.outputs.manifest }}\n",
+                "        # MANIFEST: ${{ needs.sign.outputs.manifest }}\n"
+                "        env:\n          X: y\n",
+            ),
+            (
+                '          sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"\n',
+                '          # sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"\n',
+            ),
+        ],
+        "github-release must contain 'MANIFEST:",
+        id="needles-in-comment-lines",
+    ),
+    pytest.param(
+        [("subject-path: dist/*\n", "subject-path: dist/*.mcpb # subject-path: dist/*\n")],
+        "sign must contain 'subject-path: dist/*",
+        id="needle-in-trailing-comment",
+    ),
+    pytest.param(
+        [
+            (
+                '          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"',
+                '          set +e\n          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"',
+            )
+        ],
+        "sign must not turn off set -e",
+        id="set-plus-e",
+    ),
+    pytest.param(
+        [
+            (
+                '          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"',
+                '          set +o errexit\n          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"',
+            )
+        ],
+        "sign must not turn off set -e",
+        id="set-plus-o-errexit",
+    ),
+    pytest.param(
+        [
+            (
+                "      - name: sign every release file\n",
+                "      - name: sign every release file\n        shell: bash {0}\n",
+            )
+        ],
+        "sign must not override the step shell",
+        id="shell-override",
+    ),
+    pytest.param(
+        [
+            (
+                "      contents: read\n      id-token: write # keyless",
+                "      contents: 'write'\n      id-token: write # keyless",
+            )
+        ],
+        "job sign must not hold both id-token: write and contents: write",
+        id="quoted-write",
+    ),
+    pytest.param(
+        [(MANIFEST_STEP, MANIFEST_STEP + "        'if': false\n")],
+        "'if': false",
+        id="quoted-if-key",
+    ),
+]
+
+
+@pytest.mark.parametrize(("edits", "message"), RELEASE_PARSER_FAULTS)
+def test_release_signing_guards_resist_parser_tricks(
+    checkout: Path, edits: list[tuple[str, str]], message: str
+) -> None:
+    path = checkout / ".github/workflows/release.yml"
+    text = path.read_text(encoding="utf-8")
+    for old, new in edits:
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8")
+    result = _check(checkout)
+    assert result.returncode == 1
+    assert message in result.stderr

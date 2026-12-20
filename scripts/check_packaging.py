@@ -468,6 +468,8 @@ def workflow_jobs(text: str) -> dict[str, str]:
 
 
 # Conditions that would let a signing or release step be skipped or its failure ignored.
+WRITE = r"^\s+{}:\s*['\"]?write\b"
+
 SKIP_CONDITION = re.compile(r"^\s*(?:-\s+)?if:.*\b(?:always|failure|cancelled|false)\b.*$", re.M)
 
 SIGN_NEEDLES = (
@@ -502,10 +504,15 @@ def check_release_signing() -> None:
     if not re.search(r"COSIGN_SHA256: [0-9a-f]{64}\n", release):
         fail(f"{rel}: COSIGN_SHA256 must pin the cosign binary's SHA-256")
 
+    header = release.split("\njobs:\n", 1)[0]
+    if not re.search(r"^permissions:\n  contents: read\n(?!  )", header, re.M):
+        fail(f"{rel}: workflow-level permissions must be exactly contents: read")
     jobs = workflow_jobs(release)
     for name, block in jobs.items():
-        if re.search(r"^\s+id-token:\s*write\b", block, re.M) and re.search(
-            r"^\s+contents:\s*write\b", block, re.M
+        if re.search(r"^\s+permissions:[ \t]*[^\s#]", block, re.M):
+            fail(f"{rel}: job {name} must list permissions one per line")
+        if re.search(WRITE.format("id-token"), block, re.M) and re.search(
+            WRITE.format("contents"), block, re.M
         ):
             fail(f"{rel}: job {name} must not hold both id-token: write and contents: write")
     sign = jobs.get("sign")
@@ -514,7 +521,7 @@ def check_release_signing() -> None:
         fail(f"{rel}: must have a sign job and a github-release job")
         return
 
-    if re.search(r"^\s+contents:\s*write\b", sign, re.M):
+    if re.search(WRITE.format("contents"), sign, re.M):
         fail(f"{rel}: sign must not have contents: write")
     if not re.search(r"^    if: inputs\.publish\s*$", sign, re.M):
         fail(f"{rel}: sign must run only with if: inputs.publish")
@@ -529,14 +536,30 @@ def check_release_signing() -> None:
         ("sign", sign, SIGN_NEEDLES),
         ("github-release", github_release, RELEASE_NEEDLES),
     ):
-        if "write-all" in block:
+        for line in re.findall(r"^\s*(?:-\s+)?['\"]?if['\"]?\s*:.*$", block, re.M):
+            if line != "    if: inputs.publish":
+                fail(
+                    f"{rel}: {name} must have no condition but if: inputs.publish"
+                    f" ({line.strip()!r})"
+                )
+        if re.search(r"^\s*set\s+(?:\+[a-z]*e|\+o\s+errexit)", block, re.M):
+            fail(f"{rel}: {name} must not turn off set -e")
+        if re.search(r"^\s*(?:-\s+)?shell\s*:", block, re.M):
+            fail(f"{rel}: {name} must not override the step shell")
+        # Needles must be in the YAML or the scripts, not in a comment.
+        code = "".join(
+            re.sub(r"[ \t]+#.*", "", text)
+            for text in block.splitlines(keepends=True)
+            if not text.lstrip().startswith("#")
+        )
+        if "write-all" in code:
             fail(f"{rel}: {name} must not use write-all")
-        if "continue-on-error" in block:
+        if "continue-on-error" in code:
             fail(f"{rel}: {name} must not use continue-on-error")
-        for condition in SKIP_CONDITION.findall(block):
+        for condition in SKIP_CONDITION.findall(code):
             fail(f"{rel}: {name} must not run on the condition {condition.strip()!r}")
         for needle in needles:
-            if needle not in block:
+            if needle not in code:
                 fail(f"{rel}: {name} must contain {needle!r}")
 
 
