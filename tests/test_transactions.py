@@ -124,6 +124,19 @@ async def test_get_transactions_filters_by_category(
     assert result["transactions"][0]["category"] == "Groceries"
 
 
+async def test_get_transactions_category_filter_ignores_case(
+    fake_env: None, patched_client: MagicMock
+) -> None:
+    """No tool lists category names, so a model often guesses their capitalisation."""
+    from nz_openbank_mcp.tools.transactions import get_transactions
+
+    result = await get_transactions(category="gROCERIES")
+    assert [t["category"] for t in result["transactions"]] == ["Groceries"]
+
+    result = await get_transactions(category="Grocer")
+    assert result["transactions"] == []
+
+
 async def test_get_transactions_with_account_id_routes_to_per_account_endpoint(
     fake_env: None, patched_client: MagicMock
 ) -> None:
@@ -368,6 +381,44 @@ async def test_report_transaction_issue_enrichment_elicits_fields(
     assert ctx.elicit.await_count == 2
     _, kwargs = patched_client.report_transaction_issue.await_args
     assert kwargs["fields"] == ["merchant", "category"]
+
+
+async def test_report_transaction_issue_refuses_too_many_fields_before_asking(
+    writable_env: None, ctx_factory: Callable[..., MagicMock], patched_client: MagicMock
+) -> None:
+    from fastmcp.exceptions import ToolError
+
+    from nz_openbank_mcp.safety import MAX_SHOWN_ITEMS
+    from nz_openbank_mcp.tools.transactions import report_transaction_issue
+
+    ctx = ctx_factory(elicit_action="accept")
+    with pytest.raises(ToolError, match=f"fields has {MAX_SHOWN_ITEMS + 1} items"):
+        await report_transaction_issue(
+            ctx=ctx,
+            transaction_id="txn_001",
+            issue_type="DUPLICATE",
+            fields=["merchant"] * (MAX_SHOWN_ITEMS + 1),
+        )
+    ctx.elicit.assert_not_awaited()
+    patched_client.report_transaction_issue.assert_not_awaited()
+
+
+async def test_complete_issue_refuses_too_many_elicited_fields(
+    ctx_factory: Callable[..., MagicMock],
+) -> None:
+    """Fields collected mid-call are checked before the prompt is built."""
+    from fastmcp.exceptions import ToolError
+    from fastmcp.server.elicitation import AcceptedElicitation
+
+    from nz_openbank_mcp.safety import MAX_SHOWN_ITEMS
+    from nz_openbank_mcp.tools.transactions import _complete_issue
+
+    ctx = ctx_factory()
+    ctx.elicit.side_effect = [AcceptedElicitation(data=["merchant"] * (MAX_SHOWN_ITEMS + 1))]
+    kw = {"transaction_id": "txn_001", "issue_type": "ENRICHMENT_ERROR"}
+    with pytest.raises(ToolError, match=f"fields has {MAX_SHOWN_ITEMS + 1} items"):
+        await _complete_issue(ctx, kw)
+    assert "fields" not in kw
 
 
 async def test_report_transaction_issue_field_fill_decline(
