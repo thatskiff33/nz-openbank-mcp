@@ -43,6 +43,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
   So is a `txn_search_transactions` `end_date`, given without `start_date`,
   whose default 90-day window would begin before 0001-01-02 or that is a
   timestamp whose NZ day falls outside the years 1 to 9999.
+- GitHub Releases now attach a Sigstore signature (`<file>.sigstore.json`) for
+  the wheel, the sdist and the `.mcpb`, and one SLSA build provenance file
+  (`nz-openbank-mcp-X.Y.Z.intoto.jsonl`) covering them. SECURITY.md has the
+  commands to check them.
 - OAuth mode: client registrations made through the public `/register`
   endpoint now expire 30 days after their last successful sign-in or token
   refresh, and the hourly cleanup deletes expired ones. Registrations stored

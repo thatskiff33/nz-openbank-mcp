@@ -159,8 +159,13 @@ or renamed. Step 5 is done once, on the day of the first npm release.
    both `publish` (PyPI) and `publish-npm`.
 
 Do not create the GitHub Release by hand. Releases are immutable once
-published, so the workflow creates it as a draft, attaches the files and only
-then publishes it.
+published, so the workflow creates it as a draft, attaches the files and their
+signature and provenance files, and only then publishes it.
+
+6. **Check the release** once it is published, with the commands in
+   [SECURITY.md](SECURITY.md#verifying-releases). From the first release
+   after 0.1.7, each attached file has a `.sigstore.json` signature, and
+   `nz-openbank-mcp-X.Y.Z.intoto.jsonl` holds their build provenance.
 
 Jobs:
 
@@ -183,11 +188,19 @@ Jobs:
 - `publish-testpypi` (dry run only, after `build` and `build-mcpb`) uploads to
   TestPyPI. `publish-npm-dry-run` (dry run only) runs the npm publish command
   with `--dry-run`, which sends nothing.
-- `github-release` (publish only, after `publish` and `publish-npm`, so its
-  notes never announce an npm version that failed) attests the wheel, sdist
-  and `.mcpb`, creates the GitHub Release as a draft with those files and the
-  changelog section as notes, then publishes it as the latest release. It is
-  the only job with repository write access.
+- `sign` (publish only, after `publish` and `publish-npm`) signs the wheel,
+  sdist and `.mcpb` with Sigstore cosign (keyless, pinned by version and
+  SHA-256), checks each signature against this workflow's identity at the
+  tag, and attests their SLSA build provenance with `actions/attest`. It
+  holds the OIDC token but cannot write to the repository. It passes the
+  signature files and `nz-openbank-mcp-X.Y.Z.intoto.jsonl` to
+  `github-release`, with the SHA-256 of every file to attach as a job output.
+- `github-release` (publish only, after `sign`, so its notes never announce
+  an npm version that failed) checks the files against `sign`'s list, creates
+  the GitHub Release as a draft with the wheel, sdist, `.mcpb`, their
+  `.sigstore.json` files and the provenance file, and the changelog section
+  as notes, then publishes it as the latest release. It is the only job with
+  repository write access, and it holds no OIDC token.
 - `publish` (publish only, after `build`, `build-mcpb` and `build-npm`) waits
   for `pypi` environment approval, then publishes to PyPI. Nothing is
   published unless every build and the changelog check passed.
@@ -223,8 +236,8 @@ https://github.com/thatskiff33/nz-openbank-mcp/releases.
 npm never accepts the same version twice. If `publish-npm` fails after PyPI
 succeeded, fix the cause (often an expired or missing trusted publisher, see
 one-time setup step 5) and re-run only the failed jobs from the same workflow
-run. The re-run waits for a new `npm` approval. `publish-registry` and
-`github-release` (with the `.mcpb` download) wait until npm succeeds.
+run. The re-run waits for a new `npm` approval. `publish-registry`, `sign`
+and `github-release` (with the `.mcpb` download) wait until npm succeeds.
 
 ## Manual publish (fallback)
 

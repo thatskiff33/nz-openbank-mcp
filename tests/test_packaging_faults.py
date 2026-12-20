@@ -468,3 +468,337 @@ def test_release_node_pin_must_be_exact(checkout: Path) -> None:
     result = _check(checkout)
     assert result.returncode == 1
     assert "NPM_NODE_VERSION must pin an exact Node version" in result.stderr
+
+
+# Each case breaks release.yml in one place; the old text must occur exactly once.
+RELEASE_SIGNING_FAULTS = [
+    pytest.param(
+        'COSIGN_VERSION: "3.1.6"',
+        'COSIGN_VERSION: "latest"',
+        "COSIGN_VERSION must pin",
+        id="cosign-version",
+    ),
+    pytest.param(
+        "COSIGN_SHA256: 318a99ade",
+        "COSIGN_SHA256: X18a99ade",
+        "COSIGN_SHA256 must pin",
+        id="cosign-sha",
+    ),
+    pytest.param(
+        '$RUNNER_TEMP/cosign" | sha256sum',
+        '$RUNNER_TEMP/cosign" | cat',
+        "sha256sum --check --strict",
+        id="cosign-check-removed",
+    ),
+    pytest.param(
+        'cosign" | sha256sum --check --strict\n',
+        'cosign" | sha256sum --check --strict || true\n',
+        "sign must contain 'echo \"$COSIGN_SHA256",
+        id="cosign-check-or-true",
+    ),
+    pytest.param(
+        "cosign sign-blob --yes", "echo sign-blob --yes", "cosign sign-blob", id="sign-blob"
+    ),
+    pytest.param(
+        'cosign verify-blob --bundle "signatures/',
+        'echo --bundle "signatures/',
+        "cosign verify-blob",
+        id="verify-blob",
+    ),
+    pytest.param(
+        "CERT_ISSUER: https://token.actions.githubusercontent.com\n",
+        "CERT_ISSUER: https://example.invalid\n",
+        "sign must contain 'CERT_ISSUER:",
+        id="cert-issuer",
+    ),
+    pytest.param(
+        "release.yml@${{ github.ref }}\n",
+        "release.yml@refs/heads/main\n",
+        "sign must contain 'CERT_IDENTITY:",
+        id="cert-identity",
+    ),
+    pytest.param(
+        '--certificate-identity "$CERT_IDENTITY"',
+        '--certificate-identity-regexp ".*"',
+        "sign must contain '--certificate-oidc-issuer",
+        id="identity-flag",
+    ),
+    pytest.param(
+        "subject-path: dist/*\n",
+        "subject-path: dist/*.mcpb\n",
+        "subject-path: dist/*",
+        id="attest-subjects",
+    ),
+    pytest.param(
+        "      id-token: write # OIDC token for PyPI Trusted Publishing\n",
+        "      id-token: write # OIDC token for PyPI Trusted Publishing\n      contents: write\n",
+        "job publish must not hold both id-token: write and contents: write",
+        id="oidc-and-write",
+    ),
+    pytest.param(
+        "      contents: read\n      id-token: write # keyless",
+        "      contents: write\n      id-token: write # keyless",
+        "sign must not have contents: write",
+        id="sign-contents-write",
+    ),
+    pytest.param(
+        "    needs: [build, build-mcpb, publish, publish-npm]\n    if: inputs.publish\n",
+        "    needs: [build, build-mcpb, publish, publish-npm]\n",
+        "sign must run only with if: inputs.publish",
+        id="sign-if-removed",
+    ),
+    pytest.param(
+        "    needs: [build, build-mcpb, publish, publish-npm]\n    if: inputs.publish\n",
+        "    needs: [build, build-mcpb, publish, publish-npm]\n    if: always()\n",
+        "sign must not run on the condition 'if: always()'",
+        id="sign-if-always",
+    ),
+    pytest.param(
+        "      contents: write # create the Release and attach its assets\n",
+        "      contents: write # create the Release and attach its assets\n      id-token: write\n",
+        "github-release must not have the id-token permission",
+        id="release-id-token",
+    ),
+    pytest.param(
+        "      contents: write # create the Release and attach its assets\n",
+        "      contents: write # create the Release and attach its assets\n"
+        "      attestations: write\n",
+        "github-release must not have the attestations permission",
+        id="release-attestations",
+    ),
+    pytest.param(
+        "    permissions:\n      contents: write # create the Release and attach its assets\n",
+        "    permissions: write-all\n",
+        "github-release must not use write-all",
+        id="release-write-all",
+    ),
+    pytest.param(
+        "needs: [build, build-mcpb, publish, publish-npm, sign]",
+        "needs: [build, build-mcpb, publish, publish-npm]",
+        "github-release must need sign",
+        id="release-needs-sign",
+    ),
+    pytest.param(
+        "      - name: sign every release file\n",
+        "      - name: sign every release file\n        continue-on-error: true\n",
+        "sign must not use continue-on-error",
+        id="sign-continue-on-error",
+    ),
+    pytest.param(
+        "      - name: release files match the sign job's manifest\n",
+        "      - name: release files match the sign job's manifest\n        if: false\n",
+        "github-release must not run on the condition 'if: false'",
+        id="manifest-if-false",
+    ),
+    pytest.param(
+        "MANIFEST: ${{ needs.sign.outputs.manifest }}",
+        "MANIFEST: ${{ needs.build.outputs.manifest }}",
+        "github-release must contain 'MANIFEST:",
+        id="manifest-source",
+    ),
+    pytest.param(
+        'sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"',
+        'sha256sum --check "$RUNNER_TEMP/manifest.sha256"',
+        "manifest.sha256",
+        id="manifest-not-strict",
+    ),
+    pytest.param(
+        'dist/* signatures/* --repo "$GITHUB_REPOSITORY"',
+        'dist/* --repo "$GITHUB_REPOSITORY"',
+        "dist/* signatures/*",
+        id="signatures-not-attached",
+    ),
+    pytest.param(
+        "--verify-tag --draft", "--verify-tag", "--verify-tag --draft", id="draft-dropped"
+    ),
+]
+
+
+@pytest.mark.parametrize(("old", "new", "message"), RELEASE_SIGNING_FAULTS)
+def test_release_must_sign_every_attached_file(
+    checkout: Path, old: str, new: str, message: str
+) -> None:
+    path = checkout / ".github/workflows/release.yml"
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    result = _check(checkout)
+    assert result.returncode == 1
+    assert message in result.stderr
+
+
+GITHUB_RELEASE_PERMISSIONS = (
+    "    permissions:\n      contents: write # create the Release and attach its assets\n"
+)
+MANIFEST_STEP = "      - name: release files match the sign job's manifest\n"
+
+# Ways around a naive parser: flow-style, quoted or workflow-level permissions,
+# other conditions, set +e, a shell override and needles hidden in comments.
+# Each edit's old text must occur exactly once.
+RELEASE_PARSER_FAULTS = [
+    pytest.param(
+        [(MANIFEST_STEP, MANIFEST_STEP + "        if: ${{ !inputs.publish }}\n")],
+        "github-release must have no condition but if: inputs.publish",
+        id="step-if-not-publish",
+    ),
+    pytest.param(
+        [(GITHUB_RELEASE_PERMISSIONS, "    permissions: { contents: write, id-token: write }\n")],
+        "job github-release must list permissions one per line",
+        id="flow-style-permissions",
+    ),
+    pytest.param(
+        [
+            (GITHUB_RELEASE_PERMISSIONS, ""),
+            (
+                "permissions:\n  contents: read\n\n",
+                "permissions:\n  contents: write\n  id-token: write\n\n",
+            ),
+        ],
+        "workflow-level permissions must be exactly contents: read",
+        id="workflow-level-write",
+    ),
+    pytest.param(
+        [
+            (
+                "        env:\n          MANIFEST: ${{ needs.sign.outputs.manifest }}\n",
+                "        # MANIFEST: ${{ needs.sign.outputs.manifest }}\n"
+                "        env:\n          X: y\n",
+            ),
+            (
+                '          sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"\n',
+                '          # sha256sum --check --strict "$RUNNER_TEMP/manifest.sha256"\n',
+            ),
+        ],
+        "github-release must contain 'MANIFEST:",
+        id="needles-in-comment-lines",
+    ),
+    pytest.param(
+        [("subject-path: dist/*\n", "subject-path: dist/*.mcpb # subject-path: dist/*\n")],
+        "sign must contain 'subject-path: dist/*",
+        id="needle-in-trailing-comment",
+    ),
+    pytest.param(
+        [
+            (
+                '          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"',
+                '          set +e\n          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"',
+            )
+        ],
+        "sign must not turn off set -e",
+        id="set-plus-e",
+    ),
+    pytest.param(
+        [
+            (
+                '          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"',
+                '          set +o errexit\n          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"',
+            )
+        ],
+        "sign must not turn off set -e",
+        id="set-plus-o-errexit",
+    ),
+    pytest.param(
+        [
+            (
+                "      - name: sign every release file\n",
+                "      - name: sign every release file\n        shell: bash {0}\n",
+            )
+        ],
+        "sign must not override the step shell",
+        id="shell-override",
+    ),
+    pytest.param(
+        [
+            (
+                "      contents: read\n      id-token: write # keyless",
+                "      contents: 'write'\n      id-token: write # keyless",
+            )
+        ],
+        "job sign must not hold both id-token: write and contents: write",
+        id="quoted-write",
+    ),
+    pytest.param(
+        [(MANIFEST_STEP, MANIFEST_STEP + "        'if': false\n")],
+        "'if': false",
+        id="quoted-if-key",
+    ),
+]
+
+SIGN_CONTENTS = "      contents: read\n      id-token: write # keyless"
+WORKFLOW_PERMISSIONS = "permissions:\n  contents: read\n\n"
+COSIGN_DOWNLOAD = '          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign"'
+
+# YAML spellings the text checks would otherwise misread.
+RELEASE_PARSER_FAULTS += [
+    pytest.param(
+        [(GITHUB_RELEASE_PERMISSIONS, GITHUB_RELEASE_PERMISSIONS + "      'id-token': write\n")],
+        "must not use quoted keys",
+        id="quoted-id-token-key",
+    ),
+    pytest.param(
+        [(SIGN_CONTENTS, '      "contents": write\n      id-token: write # keyless')],
+        "must not use quoted keys",
+        id="quoted-contents-key",
+    ),
+    pytest.param(
+        [(SIGN_CONTENTS, "      contents: !!str write\n      id-token: write # keyless")],
+        "must not use YAML tags, anchors or aliases",
+        id="yaml-tag",
+    ),
+    pytest.param(
+        [(GITHUB_RELEASE_PERMISSIONS, GITHUB_RELEASE_PERMISSIONS + "      id-token : write\n")],
+        "must not use a space before a key's colon",
+        id="space-before-colon",
+    ),
+    pytest.param(
+        [(WORKFLOW_PERMISSIONS, "permissions:\n  contents: read\n\n  id-token: write\n\n")],
+        "workflow-level permissions must be exactly contents: read",
+        id="workflow-permission-after-blank-line",
+    ),
+    pytest.param(
+        [(WORKFLOW_PERMISSIONS, "permissions:\n  contents: read\n# note\n  id-token: write\n\n")],
+        "workflow-level permissions must be exactly contents: read",
+        id="workflow-permission-after-comment-line",
+    ),
+    pytest.param(
+        [(COSIGN_DOWNLOAD, "          set -u +e\n" + COSIGN_DOWNLOAD)],
+        "sign must not turn off set -e",
+        id="set-minus-u-plus-e",
+    ),
+    pytest.param(
+        [(COSIGN_DOWNLOAD, "          set +eu\n" + COSIGN_DOWNLOAD)],
+        "sign must not turn off set -e",
+        id="set-plus-eu",
+    ),
+    pytest.param(
+        [(COSIGN_DOWNLOAD, "          true; set +e\n" + COSIGN_DOWNLOAD)],
+        "sign must not turn off set -e",
+        id="set-plus-e-after-separator",
+    ),
+]
+
+
+@pytest.mark.parametrize(("edits", "message"), RELEASE_PARSER_FAULTS)
+def test_release_signing_guards_resist_parser_tricks(
+    checkout: Path, edits: list[tuple[str, str]], message: str
+) -> None:
+    path = checkout / ".github/workflows/release.yml"
+    text = path.read_text(encoding="utf-8")
+    for old, new in edits:
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8")
+    result = _check(checkout)
+    assert result.returncode == 1
+    assert message in result.stderr
+
+
+def test_comment_after_workflow_permissions_is_allowed(checkout: Path) -> None:
+    path = checkout / ".github/workflows/release.yml"
+    text = path.read_text(encoding="utf-8")
+    assert text.count(WORKFLOW_PERMISSIONS) == 1
+    path.write_text(
+        text.replace(WORKFLOW_PERMISSIONS, "permissions:\n  contents: read\n  # read only\n\n"),
+        encoding="utf-8",
+    )
+    assert _check(checkout).returncode == 0

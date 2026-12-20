@@ -288,7 +288,9 @@ publish=true` and approve the `pypi` and `npm` environments (one review
 dialog covers both). The workflow creates and
 publishes the GitHub Release itself; never create it by hand, because releases
 are immutable once published. `release.yml` builds only a tag whose commit is
-on `main` with a green `ci.yml` push run. `PUBLISHING.md` has the full steps.
+on `main` with a green `ci.yml` push run. Its `sign` job signs every file the
+Release attaches with a pinned cosign and attests their provenance; it holds
+the OIDC token, and `github-release` holds the write access. `PUBLISHING.md` has the full steps.
 
 ## Writing style
 

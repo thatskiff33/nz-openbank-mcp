@@ -52,6 +52,72 @@ boundaries, mitigations and residual risks in detail.
   are not logged; request paths, which can include Akahu account and
   transaction IDs, are.
 
+## Verifying releases
+
+From the first release after 0.1.7, every file attached to a GitHub Release
+(the wheel, the sdist and the `.mcpb`) comes with:
+
+- `<file>.sigstore.json`, a Sigstore signature bundle for that file;
+- `nz-openbank-mcp-X.Y.Z.intoto.jsonl`, one SLSA build provenance attestation
+  covering all of them.
+
+Releases up to 0.1.7 have neither file. Where they have build provenance, it
+is in GitHub's attestation store only, so check it with step 3 without
+`--bundle`.
+
+Both are made keyless by `.github/workflows/release.yml` run from the release
+tag, so the signing identity is
+`https://github.com/thatskiff33/nz-openbank-mcp/.github/workflows/release.yml@refs/tags/vX.Y.Z`
+and the issuer is `https://token.actions.githubusercontent.com`. Replace
+`X.Y.Z` with the version below.
+
+1. Download the release files:
+
+   ```bash
+   gh release download vX.Y.Z -R thatskiff33/nz-openbank-mcp
+   ```
+
+   Or download them from the
+   [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
+
+2. Check a file's signature with [cosign](https://github.com/sigstore/cosign)
+   3.1.6 or later:
+
+   ```bash
+   cosign verify-blob nz-openbank-mcp-X.Y.Z.mcpb \
+     --bundle nz-openbank-mcp-X.Y.Z.mcpb.sigstore.json \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     --certificate-identity https://github.com/thatskiff33/nz-openbank-mcp/.github/workflows/release.yml@refs/tags/vX.Y.Z
+   ```
+
+   It prints `Verified OK`. Check the wheel
+   (`nz_openbank_mcp-X.Y.Z-py3-none-any.whl`) and the sdist
+   (`nz_openbank_mcp-X.Y.Z.tar.gz`) the same way, each with its own
+   `.sigstore.json`. Do not loosen the identity (for example with
+   `--certificate-identity-regexp`); if it fails on the identity, cosign's
+   error names the identity it found.
+
+3. Check the build provenance with the GitHub CLI (signed in):
+
+   ```bash
+   gh attestation verify nz-openbank-mcp-X.Y.Z.mcpb \
+     --repo thatskiff33/nz-openbank-mcp \
+     --bundle nz-openbank-mcp-X.Y.Z.intoto.jsonl \
+     --signer-workflow thatskiff33/nz-openbank-mcp/.github/workflows/release.yml \
+     --source-ref refs/tags/vX.Y.Z
+   ```
+
+   The same file checks the wheel and the sdist. Without `--bundle`, the
+   command fetches the attestation from GitHub's attestation store instead.
+
+4. Releases are immutable once published. To check that the release and a
+   file you hold are the ones GitHub recorded:
+
+   ```bash
+   gh release verify vX.Y.Z -R thatskiff33/nz-openbank-mcp
+   gh release verify-asset vX.Y.Z nz-openbank-mcp-X.Y.Z.mcpb -R thatskiff33/nz-openbank-mcp
+   ```
+
 ## Out of scope
 
 - Vulnerabilities in the Akahu API or the banks behind it; report those to
