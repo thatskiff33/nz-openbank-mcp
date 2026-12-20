@@ -56,7 +56,7 @@ def _describe_check(kw: dict[str, Any]) -> str:
     scope = "one account" if kw.get("account_id") is not None else "every connected source"
     return describe_request(
         f"Send this name to Akahu to check against the holder of {scope}. "
-        "This sends an identity check to your bank and may incur a per-call charge.",
+        "Akahu may charge for each successful check, depending on your app's plan.",
         [
             ("family name", kw.get("family_name")),
             ("given name", kw.get("given_name")),
@@ -90,8 +90,9 @@ async def verify_name(
     identity source the user has connected (POST /verify/name).
 
     Requires the appropriate Personal-App scope grant in your Akahu portal;
-    without it Akahu returns 403 Forbidden. May incur a per-call charge from
-    your bank. Always elicits user confirmation (not bypass-eligible).
+    without it Akahu returns 403 Forbidden. Akahu may charge for each
+    successful check, depending on your app's plan. Always elicits user
+    confirmation (not bypass-eligible).
 
     Returns {"success": bool, "item": dict | None, "message": str | None}
     where item is Akahu's match-result envelope (shape documented at

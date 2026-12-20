@@ -98,7 +98,7 @@ async def test_verify_name_account_scoped_accept(
     )
     assert ctx.elicit.await_args[0][0] == (
         "Confirm: Send this name to Akahu to check against the holder of one account. "
-        "This sends an identity check to your bank and may incur a per-call charge.\n"
+        "Akahu may charge for each successful check, depending on your app's plan.\n"
         '- family name: "Person"\n'
         '- given name: "Fixture"\n'
         '- middle name: "W"\n'

@@ -124,6 +124,19 @@ async def test_get_transactions_filters_by_category(
     assert result["transactions"][0]["category"] == "Groceries"
 
 
+async def test_get_transactions_category_filter_ignores_case(
+    fake_env: None, patched_client: MagicMock
+) -> None:
+    """No tool lists category names, so a model often guesses their capitalisation."""
+    from nz_openbank_mcp.tools.transactions import get_transactions
+
+    result = await get_transactions(category="gROCERIES")
+    assert [t["category"] for t in result["transactions"]] == ["Groceries"]
+
+    result = await get_transactions(category="Grocer")
+    assert result["transactions"] == []
+
+
 async def test_get_transactions_with_account_id_routes_to_per_account_endpoint(
     fake_env: None, patched_client: MagicMock
 ) -> None:
