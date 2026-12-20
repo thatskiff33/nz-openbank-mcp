@@ -40,10 +40,13 @@ consent spans two requests and its state is held in process memory, so a
 retry that lands on another worker is refused.
 
 In OAuth mode, anyone who can reach `/register` can add a client
-registration to `NZ_OPENBANK_MCP_STATE_DIR` without signing in. The Caddy
-example rate limits it and unused registrations are deleted after 30 days,
-but a sustained flood from many addresses can still grow the directory. Bound
-the damage so a full disk cannot take down other services on the host:
+registration to `NZ_OPENBANK_MCP_STATE_DIR` without signing in. The server
+keeps at most 500 unexpired registrations and refuses new ones beyond that
+until older ones expire, 30 days after their last successful sign-in or token
+refresh. Connectors already registered keep working, but a flood can block
+new connectors until then, and other requests to the OAuth endpoints also
+write state. The Caddy example rate limits those endpoints per client IP.
+Bound the damage so a full disk cannot take down other services on the host:
 
 - Put the state directory on its own small filesystem (a dedicated volume or
   a loop-mounted image of a few hundred MB is ample), or apply a filesystem

@@ -7,10 +7,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 - OAuth mode: client registrations made through the public `/register`
-  endpoint now expire after 30 days without use and are deleted by the hourly
-  cleanup, so repeated registrations can no longer fill the state directory.
-  Each sign-in or token refresh restarts the 30 days. A connector left unused
-  for longer may need to be removed and added again.
+  endpoint now expire 30 days after their last successful sign-in or token
+  refresh, and the hourly cleanup deletes expired ones. Registrations stored
+  by earlier versions are given the same 30 days when the server starts. A
+  connector left unused for longer may need to be removed and added again.
+- OAuth mode: at most 500 unexpired client registrations are kept. Once there
+  are 500, `/register` refuses new clients until older registrations expire;
+  connectors already registered keep working.
 - OAuth mode: Client ID Metadata Documents (CIMD) are turned off, so the
   server no longer fetches client metadata URLs supplied by unauthenticated
   callers. Connectors register through `/register` as before.

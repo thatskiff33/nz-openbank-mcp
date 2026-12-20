@@ -87,7 +87,10 @@ OAuth mode refuses to start without these:
   `nz-openbank-http.service` sets it to `/var/lib/nz-openbank-http` and creates
   that directory via `StateDirectory=`; the server keeps its `oauth-proxy/`
   subdirectory at mode 0700 and deletes expired entries hourly. A client
-  registration expires after 30 days without a sign-in or token refresh.
+  registration expires 30 days after its last successful sign-in or token
+  refresh. At most 500 unexpired registrations are kept: once there are 500,
+  `/register` refuses new clients until older registrations expire, and
+  connectors already registered keep working.
 
 Allowlist semantics:
 
