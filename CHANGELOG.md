@@ -14,6 +14,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
   They say that a `txn_search_transactions` timestamp `start_date` is an
   exclusive lower bound, and they state Akahu's refresh rest period and
   name-check charges, replacing wording that blamed the bank.
+- The minimum `dnspython` is now 2.9.2, which keeps a release with a known
+  vulnerability out of plugin, Desktop Extension and `uvx` launches.
 
 ## 0.1.8 - 2026-11-07
 
