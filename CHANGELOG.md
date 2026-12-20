@@ -15,6 +15,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - Settings errors name the environment variable to fix, for example
   `NZ_OPENBANK_MCP_BEARER_TOKEN` or `AKAHU_BASE_URL`, instead of an internal
   field name.
+- The minimum `dnspython` is now 2.9.2, which keeps a release with a known
+  vulnerability out of plugin, Desktop Extension and `uvx` launches.
 
 ## 0.1.8 - 2026-11-07
 
