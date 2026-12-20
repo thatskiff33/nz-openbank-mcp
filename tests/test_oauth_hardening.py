@@ -17,7 +17,6 @@ from nz_openbank_mcp.config import DEFAULT_ALLOWED_REDIRECT_URIS, McpHttpConfig,
 from nz_openbank_mcp.http_auth import (
     AllowlistedGoogleOAuthProvider,
     durable_client_storage,
-    rotate_state_entries,
 )
 from tests.conftest import STATE_DIR
 
@@ -328,8 +327,6 @@ def test_state_keys_are_stripped_and_newest_first() -> None:
 def test_storage_rejects_a_bare_string_of_keys(tmp_path: Path) -> None:
     with pytest.raises(TypeError, match="not a single str"):
         durable_client_storage(tmp_path, STATE_KEY)
-    with pytest.raises(TypeError, match="not a single str"):
-        rotate_state_entries(tmp_path, STATE_KEY)
 
 
 async def test_entries_written_with_the_signing_key_read_after_upgrade(tmp_path: Path) -> None:
@@ -355,6 +352,10 @@ async def test_entries_written_with_the_signing_key_read_after_upgrade(tmp_path:
     (entry,) = (tmp_path / "oauth-proxy").glob("*/*.json")
     token = base64.b64decode(json.loads(entry.read_text())["value"]["__encrypted_data__"])
     assert json.loads(released.decrypt(token)) == {"client_id": "client-1"}
+
+
+def _rotate(state_dir: Path, keys: list[str]) -> Any:
+    return durable_client_storage(state_dir, keys).rotate_entries()
 
 
 def _put_signed_in_state(mcp: Any) -> str:
@@ -422,6 +423,7 @@ def test_migration_from_signing_key_keeps_registrations(
         )
     assert "re-encrypted 2 entries in NZ_OPENBANK_MCP_STATE_DIR" in caplog.text
     assert "0 were already current" in caplog.text
+    assert "STATE_ENCRYPTION_KEY_PREVIOUS can now be removed" in caplog.text
     assert "could not be decrypted" not in caplog.text
     assert asyncio.run(migrated.auth.get_client(before)) is not None  # type: ignore[union-attr]
     after = _register_client(migrated)
@@ -447,40 +449,127 @@ def test_migration_from_signing_key_keeps_registrations(
     assert any("expires_at" in entry for entry in rotated.values())
 
 
-async def test_rotation_leaves_current_and_undecryptable_entries_alone(tmp_path: Path) -> None:
+async def test_rotation_leaves_current_and_undecryptable_entries_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await durable_client_storage(tmp_path, [STATE_KEY]).put(
         key="current", value={"v": 1}, collection="clients"
     )
     await durable_client_storage(tmp_path, ["unrelated_key_test_0123456789abcdefgh"]).put(
         key="lost", value={"v": 2}, collection="clients"
     )
-    collection = tmp_path / "oauth-proxy" / "S_clients"
-    collection.mkdir(exist_ok=True)
+    root = tmp_path / "oauth-proxy"
+    collection = root / "S_clients"
+    collection.mkdir()
     (collection / "broken.json").write_text("{not json")
     (collection / "plain.json").write_text('{"value": {"v": 3}}')
     (collection / "listed.json").write_text("[]")
-    before = {
-        path: path.read_bytes()
-        for path in (tmp_path / "oauth-proxy").rglob("*.json")
-        if not path.name.endswith("-info.json")
-    }
+    (collection / "unreadable.json").write_text("{}")
+    (collection / "folder.json").mkdir()
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    read_text = Path.read_text
 
-    rotation = rotate_state_entries(tmp_path, [NEW_STATE_KEY, STATE_KEY])
+    def refuse_one(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.name == "unreadable.json":
+            raise PermissionError(13, "Permission denied")
+        return read_text(self, *args, **kwargs)
 
-    assert rotation.rotated == 1
-    assert rotation.current == 0
-    assert rotation.undecryptable == 4
+    monkeypatch.setattr(Path, "read_text", refuse_one)
+    rotation = _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY])
+
+    assert (rotation.rotated, rotation.current) == (1, 0)
+    assert (rotation.undecryptable, rotation.unencrypted) == (4, 1)
     changed = [path for path, data in before.items() if path.read_bytes() != data]
     assert len(changed) == 1
 
-    again = rotate_state_entries(tmp_path, [NEW_STATE_KEY, STATE_KEY])
+    again = _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY])
     assert (again.rotated, again.current, again.undecryptable) == (0, 1, 4)
-    assert changed[0].read_bytes() != before[changed[0]]
     assert sorted(p.name for p in collection.iterdir()) == [
         "broken.json",
+        "folder.json",
         "listed.json",
         "plain.json",
+        "unreadable.json",
     ]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need privileges on Windows")
+async def test_rotation_reads_only_files_the_store_reads(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    await durable_client_storage(outside, [STATE_KEY]).put(
+        key="k", value={"v": 1}, collection="clients"
+    )
+    (target,) = _entry_files(outside)
+    original = target.read_bytes()
+    root = tmp_path / "state" / "oauth-proxy"
+    (root / "S_links").mkdir(parents=True)
+    (root / "S_links" / "link.json").symlink_to(target)
+    (root / "S_linked_dir").symlink_to(target.parent, target_is_directory=True)
+    (root / "S_nested" / "deeper").mkdir(parents=True)
+    (root / "S_nested" / "deeper" / "entry.json").write_bytes(original)
+    (root / "stray.json").write_bytes(original)
+
+    rotation = _rotate(tmp_path / "state", [NEW_STATE_KEY, STATE_KEY])
+
+    assert (rotation.rotated, rotation.current, rotation.undecryptable) == (0, 0, 0)
+    assert (root / "S_links" / "link.json").is_symlink()
+    assert target.read_bytes() == original
+    assert (root / "S_nested" / "deeper" / "entry.json").read_bytes() == original
+    assert (root / "stray.json").read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directory fsync is POSIX-only")
+async def test_rotation_flushes_the_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nz_openbank_mcp import http_auth
+
+    await durable_client_storage(tmp_path, [STATE_KEY]).put(
+        key="k", value={"v": 1}, collection="clients"
+    )
+    (path,) = _entry_files(tmp_path)
+    flushed: list[int] = []
+    real_fsync = os.fsync
+
+    def recording_fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            flushed.append(os.fstat(fd).st_ino)
+        real_fsync(fd)
+
+    monkeypatch.setattr(http_auth.os, "fsync", recording_fsync)
+    assert _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY]).rotated == 1
+
+    assert flushed == [path.parent.stat().st_ino]
+
+
+def test_wrong_previous_key_is_not_reported_as_done(
+    fake_env: None, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import asyncio
+    import logging
+
+    from nz_openbank_mcp.server import build_http_server
+
+    asyncio.run(
+        durable_client_storage(tmp_path, [SIGNING_KEY]).put(
+            key="old", value={"v": 1}, collection="clients"
+        )
+    )
+    collection = tmp_path / "oauth-proxy" / "S_clients"
+    collection.mkdir()
+    (collection / "plain.json").write_text('{"value": {"v": 2}}')
+
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        build_http_server(
+            McpHttpConfig(auth_mode="oauth"),
+            _oauth_config(state_dir=str(tmp_path), state_encryption_key_previous=NEW_STATE_KEY),
+        )
+
+    assert "re-encrypted 0 entries" in caplog.text
+    assert "can now be removed" not in caplog.text
+    assert "1 entries in NZ_OPENBANK_MCP_STATE_DIR could not be decrypted" in caplog.text
+    assert "check its value before removing it" in caplog.text
+    assert "1 entries in NZ_OPENBANK_MCP_STATE_DIR are not encrypted" in caplog.text
 
 
 def test_undecryptable_entries_warn_without_a_previous_key(
@@ -505,6 +594,7 @@ def test_undecryptable_entries_warn_without_a_previous_key(
         in caplog.text
     )
     assert "re-encrypted" not in caplog.text
+    assert "check its value" not in caplog.text
 
 
 def test_single_state_key_startup_logs_nothing(
@@ -545,7 +635,7 @@ async def test_rotation_write_is_atomic(tmp_path: Path, monkeypatch: pytest.Monk
 
     monkeypatch.setattr(http_auth.os, "replace", failing_replace)
     with pytest.raises(OSError, match="disk full"):
-        rotate_state_entries(tmp_path, [NEW_STATE_KEY, STATE_KEY])
+        _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY])
 
     assert path.read_bytes() == original
     assert list(path.parent.iterdir()) == [path]
@@ -791,5 +881,5 @@ async def test_rotation_keeps_the_file_mode(tmp_path: Path) -> None:
     (path,) = _entry_files(tmp_path)
     path.chmod(0o640)
 
-    assert rotate_state_entries(tmp_path, [NEW_STATE_KEY, STATE_KEY]).rotated == 1
+    assert _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY]).rotated == 1
     assert stat.S_IMODE(path.stat().st_mode) == 0o640

@@ -61,6 +61,16 @@ class StaticBearerAuthProvider(AuthProvider):
         return None
 
 
+@dataclass(frozen=True)
+class StateRotation:
+    """Counts from one pass over the stored entries."""
+
+    rotated: int
+    current: int
+    undecryptable: int
+    unencrypted: int
+
+
 class DurableOAuthStorage(FernetEncryptionWrapper):
     """Encrypted file store whose `cull()` deletes expired entries from disk.
 
@@ -68,95 +78,75 @@ class DurableOAuthStorage(FernetEncryptionWrapper):
     write-once entries (codes, transactions, rotated tokens) need a sweep.
     """
 
-    def __init__(self, files: FileTreeStore, fernet: Fernet | MultiFernet) -> None:
-        super().__init__(key_value=files, fernet=fernet, raise_on_decryption_error=False)
+    def __init__(self, files: FileTreeStore, directory: Path, fernets: Sequence[Fernet]) -> None:
+        super().__init__(
+            key_value=files, fernet=MultiFernet(fernets), raise_on_decryption_error=False
+        )
         self._files = files
+        self._directory = directory
+        self._fernets = list(fernets)
 
     async def cull(self) -> None:
         await self._files.cull()
 
+    def rotate_entries(self) -> StateRotation:
+        """Re-encrypt every stored entry under the newest key.
 
-def durable_client_storage(state_dir: Path, keys: Sequence[str]) -> DurableOAuthStorage:
-    """Encrypted on-disk store for OAuth client registrations and upstream tokens.
+        FileTreeStore cannot list its keys, so this walks the entry files the
+        store reads: regular `*.json` files directly inside each collection
+        directory (collection `-info.json` files sit one level up). Entries the
+        newest key decrypts are left alone, entries only an older key decrypts
+        are re-encrypted in place, and entries no key decrypts are counted and
+        left alone. Only the encrypted payload changes; expiry and the other
+        fields are kept.
+        """
+        newest = self._fernets[0]
+        every_key = MultiFernet(self._fernets)
+        counts = dict.fromkeys(("rotated", "current", "undecryptable", "unencrypted"), 0)
+        changed: set[Path] = set()
+        for path in _entry_files(self._directory):
+            try:
+                entry = json.loads(path.read_text(encoding="utf-8"))
+                value = entry["value"]
+                if isinstance(value, dict) and "__encrypted_data__" not in value:
+                    # The encryption wrapper passes such a value through as it is.
+                    counts["unencrypted"] += 1
+                    continue
+                token = base64.b64decode(value["__encrypted_data__"], validate=True)
+            except OSError, ValueError, KeyError, TypeError:
+                counts["undecryptable"] += 1
+                continue
+            try:
+                newest.decrypt(token)
+            except InvalidToken:
+                pass
+            else:
+                counts["current"] += 1
+                continue
+            try:
+                rotated = every_key.rotate(token)
+            except InvalidToken:
+                counts["undecryptable"] += 1
+                continue
+            value["__encrypted_data__"] = base64.b64encode(rotated).decode("ascii")
+            _replace_file(path, json.dumps(entry))
+            changed.add(path.parent)
+            counts["rotated"] += 1
+        for directory in sorted(changed):
+            _fsync_directory(directory)
+        return StateRotation(**counts)
 
-    keys are newest first: writes use the first, reads accept any of them, so a
-    previous key keeps existing entries readable during a rotation. Entries no
-    key decrypts are read as misses, so clients re-register instead of the
-    server failing.
-    """
-    directory = state_dir / "oauth-proxy"
-    try:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        directory.chmod(0o700)
-        store = FileTreeStore(
-            data_directory=directory,
-            key_sanitization_strategy=FileTreeV1KeySanitizationStrategy(directory),
-            collection_sanitization_strategy=FileTreeV1CollectionSanitizationStrategy(directory),
-        )
-    except OSError as exc:
-        raise ValueError(
-            f"NZ_OPENBANK_MCP_STATE_DIR is not writable: {state_dir} ({exc.strerror})"
-        ) from exc
-    return DurableOAuthStorage(store, MultiFernet(_state_fernets(keys)))
 
-
-def _state_fernets(keys: Sequence[str]) -> list[Fernet]:
-    # A str is a Sequence[str] too, and would make one key per character.
-    if isinstance(keys, str):
-        raise TypeError("keys must be a list of keys, not a single str")
+def _entry_files(root: Path) -> list[Path]:
+    # Symlinks are skipped: the store refuses any that lead outside its root,
+    # and replacing one would turn its target into a readable entry.
     return [
-        Fernet(key=derive_jwt_key(low_entropy_material=key, salt=STATE_STORAGE_SALT))
-        for key in keys
+        path
+        for collection in sorted(root.iterdir())
+        if collection.is_dir() and not collection.is_symlink()
+        for path in sorted(collection.iterdir())
+        if path.suffix == ".json" and stat.S_ISREG(path.lstat().st_mode)
     ]
-
-
-@dataclass(frozen=True)
-class StateRotation:
-    """Counts from one pass over the state directory."""
-
-    rotated: int
-    current: int
-    undecryptable: int
-
-
-def rotate_state_entries(state_dir: Path, keys: Sequence[str]) -> StateRotation:
-    """Re-encrypt every stored entry under the first of keys.
-
-    FileTreeStore cannot list its keys, so this walks the entry files. Entries
-    the first key already decrypts are left alone, entries only an older key
-    decrypts are re-encrypted in place, and entries no key decrypts are counted
-    and left alone. Only the encrypted payload changes; expiry and the other
-    fields are kept.
-    """
-    fernets = _state_fernets(keys)
-    newest = fernets[0]
-    every_key = MultiFernet(fernets)
-    rotated = current = undecryptable = 0
-    for path in sorted((state_dir / "oauth-proxy").rglob("*.json")):
-        if path.name.endswith("-info.json"):
-            continue
-        try:
-            entry = json.loads(path.read_text(encoding="utf-8"))
-            value = entry["value"]
-            token = base64.b64decode(value["__encrypted_data__"], validate=True)
-        except ValueError, KeyError, TypeError:
-            undecryptable += 1
-            continue
-        try:
-            newest.decrypt(token)
-        except InvalidToken:
-            pass
-        else:
-            current += 1
-            continue
-        try:
-            value["__encrypted_data__"] = base64.b64encode(every_key.rotate(token)).decode("ascii")
-        except InvalidToken:
-            undecryptable += 1
-            continue
-        _replace_file(path, json.dumps(entry))
-        rotated += 1
-    return StateRotation(rotated=rotated, current=current, undecryptable=undecryptable)
 
 
 def _replace_file(path: Path, text: str) -> None:
@@ -174,6 +164,48 @@ def _replace_file(path: Path, text: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(temp)
         raise
+
+
+def _fsync_directory(directory: Path) -> None:
+    # Makes the renames durable on POSIX. Windows cannot open a directory, and
+    # a failure here leaves the renames done, only not yet flushed.
+    with contextlib.suppress(OSError):
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def durable_client_storage(state_dir: Path, keys: Sequence[str]) -> DurableOAuthStorage:
+    """Encrypted on-disk store for OAuth client registrations and upstream tokens.
+
+    keys are newest first: writes use the first, reads accept any of them, so a
+    previous key keeps existing entries readable during a rotation. Entries no
+    key decrypts are read as misses, so clients re-register instead of the
+    server failing.
+    """
+    # A str is a Sequence[str] too, and would make one key per character.
+    if isinstance(keys, str):
+        raise TypeError("keys must be a list of keys, not a single str")
+    directory = state_dir / "oauth-proxy"
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory.chmod(0o700)
+        store = FileTreeStore(
+            data_directory=directory,
+            key_sanitization_strategy=FileTreeV1KeySanitizationStrategy(directory),
+            collection_sanitization_strategy=FileTreeV1CollectionSanitizationStrategy(directory),
+        )
+    except OSError as exc:
+        raise ValueError(
+            f"NZ_OPENBANK_MCP_STATE_DIR is not writable: {state_dir} ({exc.strerror})"
+        ) from exc
+    fernets = [
+        Fernet(key=derive_jwt_key(low_entropy_material=key, salt=STATE_STORAGE_SALT))
+        for key in keys
+    ]
+    return DurableOAuthStorage(store, directory, fernets)
 
 
 class AllowlistedGoogleOAuthProvider(GoogleProvider):

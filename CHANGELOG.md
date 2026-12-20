@@ -8,7 +8,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Upgrading
 
-- **Breaking: HTTP OAuth mode needs `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`.** It encrypts the OAuth state directory, which the JWT signing key used to do, so a leaked signing key alone no longer decrypts the stored Google refresh tokens and the two keys rotate independently. OAuth mode refuses to start without it. To upgrade and keep existing sessions:
+- **Breaking: HTTP OAuth mode needs `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`.** It encrypts the OAuth state directory, which the JWT signing key used to do. Once the upgrade below is finished, a leaked signing key alone no longer decrypts the live state, and the two keys rotate independently. Backups of the state taken before the upgrade stay decryptable with the signing key. OAuth mode refuses to start without it. To upgrade and keep existing sessions:
   1. Generate a key with `openssl rand -base64 48`; it must differ from the signing key.
   2. Set `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` to it, and set `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` to the current `NZ_OPENBANK_MCP_JWT_SIGNING_KEY`.
   3. Restart. The startup log reports how many stored entries were re-encrypted with the new key.

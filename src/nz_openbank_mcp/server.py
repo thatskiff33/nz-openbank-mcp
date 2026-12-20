@@ -22,7 +22,6 @@ from nz_openbank_mcp.http_auth import (
     DurableOAuthStorage,
     StaticBearerAuthProvider,
     durable_client_storage,
-    rotate_state_entries,
 )
 from nz_openbank_mcp.safety import bypass_eligible_tools
 from nz_openbank_mcp.tools import accounts, identity, transactions
@@ -92,22 +91,32 @@ def build_server(
     return mcp
 
 
-def _rotate_state(state_dir: Path, keys: list[str]) -> None:
-    rotation = rotate_state_entries(state_dir, keys)
-    if len(keys) > 1:
+def _rotate_state(storage: DurableOAuthStorage, rotating: bool) -> None:
+    rotation = storage.rotate_entries()
+    if rotating:
         logger.info(
             "State key rotation: re-encrypted %d entries in NZ_OPENBANK_MCP_STATE_DIR with "
-            "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY; %d were already current. "
-            "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS can now be removed.",
+            "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY; %d were already current.%s",
             rotation.rotated,
             rotation.current,
+            ""
+            if rotation.undecryptable
+            else " NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS can now be removed.",
         )
     if rotation.undecryptable:
         logger.warning(
             "%d entries in NZ_OPENBANK_MCP_STATE_DIR could not be decrypted with the "
             "configured keys. They read as missing, so the clients they belong to must "
-            "register and sign in again.",
+            "register and sign in again.%s",
             rotation.undecryptable,
+            " If NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS should decrypt them, check "
+            "its value before removing it."
+            if rotating
+            else "",
+        )
+    if rotation.unencrypted:
+        logger.warning(
+            "%d entries in NZ_OPENBANK_MCP_STATE_DIR are not encrypted.", rotation.unencrypted
         )
 
 
@@ -122,10 +131,10 @@ def build_http_server(
             oauth_cfg = McpOAuthConfig()
         signing_key = oauth_cfg.jwt_signing_key.get_secret_value().strip()
         if oauth_client_storage is None:
-            state_dir = Path(oauth_cfg.state_dir)
             keys = oauth_cfg.state_encryption_keys
-            oauth_client_storage = durable_client_storage(state_dir, keys)
-            _rotate_state(state_dir, keys)
+            durable = durable_client_storage(Path(oauth_cfg.state_dir), keys)
+            _rotate_state(durable, rotating=len(keys) > 1)
+            oauth_client_storage = durable
         auth: AuthProvider = AllowlistedGoogleOAuthProvider(
             client_id=oauth_cfg.google_client_id,
             client_secret=oauth_cfg.google_client_secret.get_secret_value(),
