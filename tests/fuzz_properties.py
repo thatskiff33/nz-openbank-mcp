@@ -42,6 +42,24 @@ ONE_MS = timedelta(milliseconds=1)
 # Valid values for the settings a property does not vary.
 SIGNING_KEY = string.ascii_letters + string.digits
 STATE_KEY = SIGNING_KEY[::-1]  # must differ from the signing key
+# The documented key rules, stated here rather than read from config.
+KEY_MIN_BYTES = 32
+KEY_MIN_DISTINCT = 10
+# Keys at and around each rule's edge. The accented one is 16 characters but
+# 32 UTF-8 bytes; the "ab" one is long but low-entropy.
+KEY_CANDIDATES = (
+    "",
+    "   ",
+    SIGNING_KEY,
+    f"  {SIGNING_KEY}\t",
+    STATE_KEY,
+    f" {STATE_KEY} ",
+    SIGNING_KEY[:31],
+    SIGNING_KEY[:32],
+    STATE_KEY[:33],
+    "\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5\u00e6\u00e7\u00e8\u00e9\u00ea\u00eb\u00ec\u00ed\u00ee\u00ef",
+    "ab" * 40,
+)
 STATE_DIR = tempfile.gettempdir()
 
 
@@ -348,6 +366,39 @@ def check_session_days(value: str) -> None:
     assert _DIGITS.fullmatch(text), f"{value!r} accepted"
     assert config.MIN_SESSION_DAYS <= cfg.session_days <= config.MAX_SESSION_DAYS, value
     assert cfg.session_days == int(text), value
+
+
+def _key_ok(key: str) -> bool:
+    return len(key.encode("utf-8")) >= KEY_MIN_BYTES and len(set(key)) >= KEY_MIN_DISTINCT
+
+
+def check_state_keys(signing: str, current: str, previous: str) -> None:
+    """The state key is required, strong, unlike the signing key and unlike the previous key.
+
+    Keys are compared after trimming whitespace, as they are used.
+    """
+    sign, cur, prev = signing.strip(), current.strip(), previous.strip()
+    valid = (
+        _key_ok(sign)
+        and _key_ok(cur)
+        and cur != sign
+        and (not prev or (_key_ok(prev) and prev != cur))
+    )
+    try:
+        cfg = _oauth_config(
+            jwt_signing_key=signing,
+            state_encryption_key=current,
+            state_encryption_key_previous=previous,
+        )
+    except ValidationError as exc:
+        message = str(exc)
+        assert not valid, f"valid keys refused: {message}"
+        if _key_ok(sign) and not cur:
+            # Blank is also too short; the message must still name the missing key.
+            assert "NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY is required" in message, message
+        return
+    assert valid, (signing, current, previous)
+    assert cfg.state_encryption_keys == ([cur, prev] if prev else [cur])
 
 
 def check_oauth_settings(

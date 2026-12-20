@@ -230,6 +230,15 @@ def test_session_days_invariants(days: str) -> None:
     props.check_session_days(days)
 
 
+@pytest.mark.parametrize("current", props.KEY_CANDIDATES)
+@pytest.mark.parametrize(
+    "previous", ["", props.SIGNING_KEY, props.STATE_KEY, f" {props.STATE_KEY}"]
+)
+@pytest.mark.parametrize("signing", [props.SIGNING_KEY, f"\t{props.SIGNING_KEY} "])
+def test_state_keys_invariants(signing: str, current: str, previous: str) -> None:
+    props.check_state_keys(signing, current, previous)
+
+
 @pytest.mark.parametrize(
     ("base", "users", "domains", "redirects"),
     [

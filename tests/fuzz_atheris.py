@@ -131,8 +131,15 @@ def _describe_request(fdp: atheris.FuzzedDataProvider) -> None:
     props.check_describe_request("Send this to Akahu?", values)
 
 
+def _key(fdp: atheris.FuzzedDataProvider) -> str:
+    if fdp.ConsumeBool():
+        return _setting(fdp, 48)
+    pad = fdp.PickValueInList(["", " ", "\t", "  \n"])
+    return pad + str(fdp.PickValueInList(list(props.KEY_CANDIDATES))) + pad
+
+
 def _config(fdp: atheris.FuzzedDataProvider) -> None:
-    which = fdp.ConsumeIntInRange(0, 4)
+    which = fdp.ConsumeIntInRange(0, 5)
     if which == 0:
         props.check_base_url(_url(fdp))
     elif which == 1:
@@ -142,6 +149,8 @@ def _config(fdp: atheris.FuzzedDataProvider) -> None:
         props.check_http_settings(_setting(fdp), path)
     elif which == 3:
         props.check_session_days(_setting(fdp, 6))
+    elif which == 4:
+        props.check_state_keys(_key(fdp), _key(fdp), _key(fdp))
     else:
         props.check_oauth_settings(_url(fdp), _setting(fdp), _setting(fdp), _url(fdp))
 
