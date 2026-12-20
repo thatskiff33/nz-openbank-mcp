@@ -168,6 +168,9 @@ Expected pass:
 - The authorization, token, and registration endpoints are under
   `https://mcp.example.com/openbank-mcp/`.
 - No response exposes the backend listener host or port.
+- The authorization server metadata has no
+  `client_id_metadata_document_supported: true`, so connectors must use the
+  registration endpoint.
 
 Configure the connector:
 

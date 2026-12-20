@@ -19,6 +19,32 @@ Versions follow [Semantic Versioning](https://semver.org/).
   follow "Sign Out Every Connector" in `docs/secrets-operations.md`, or
   rotate the JWT signing key if it may have leaked; every connector then
   needs to sign in again.
+- OAuth mode: client registrations made through the public `/register`
+  endpoint now expire 30 days after their last successful sign-in or token
+  refresh, and the hourly cleanup deletes expired ones. Registrations stored
+  by earlier versions are given the same 30 days when the server starts. A
+  connector left unused for longer may need to be removed and added again.
+- OAuth mode: at most 500 unexpired client registrations are kept. Once there
+  are 500, `/register` refuses new clients until older registrations expire;
+  connectors already registered keep working.
+- OAuth mode: Client ID Metadata Documents (CIMD) are turned off, so the
+  server no longer fetches client metadata URLs supplied by unauthenticated
+  callers. Connectors register through `/register` as before.
+- The Caddy example now rate limits the OAuth endpoints by default, with a
+  tighter limit on `/register`. It needs a Caddy built with the
+  caddy-ratelimit module; stock Caddy rejects the file.
+- The startup log warns when `AKAHU_APP_TOKEN` or `AKAHU_USER_TOKEN` is
+  missing and names the one that is not set. The server still starts, so a
+  host can list its tools, and the error from a tool call names the missing
+  variable and says where tokens go for each kind of install.
+- An invalid setting, or an `AKAHU_ENV_FILE` that cannot be used or is not
+  valid UTF-8, now stops both entrypoints with exit status 2 and one line on
+  stderr per problem found (fixing them may reveal the next), instead of a
+  Python traceback. Tokens and secrets are never shown; a rejected path, host
+  or redirect URI entry is quoted so it can be found.
+- Settings errors name the environment variable to fix, for example
+  `NZ_OPENBANK_MCP_BEARER_TOKEN` or `AKAHU_BASE_URL`, instead of an internal
+  field name.
 - Consent prompts refuse a list argument with more than 20 items (name-check
   `initials`, support-ticket `fields`) before asking, so every item can be
   read before approving.
