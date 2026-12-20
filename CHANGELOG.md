@@ -13,6 +13,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
   because it is stored with the session. To apply the 30-day limit to them,
   rotate the JWT signing key as described in `docs/secrets-operations.md`;
   every connector then needs to sign in again.
+- The minimum `dnspython` is now 2.9.2, which keeps a release with a known
+  vulnerability out of plugin, Desktop Extension and `uvx` launches.
 
 ## 0.1.8 - 2026-11-07
 
