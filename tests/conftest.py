@@ -30,6 +30,19 @@ if not (Path(__file__).resolve().parent.parent / "scripts").is_dir():
 STATE_DIR = str(Path("/var/lib/nz-openbank-mcp").absolute())
 
 
+# Leak-test sentinels. No 4-character run repeats within one, so a 4-character
+# slice found in output can only come from that secret.
+PRESENT_TOKEN_SENTINEL = "x2yPu9nRAwFxVMPEJMdJyNXJ"
+
+
+def assert_no_secret_slice(secret: str, text: str) -> None:
+    """Fail if the secret, or any 4-character slice of it, appears in text."""
+    slices = {secret[i : i + 4] for i in range(len(secret) - 3)}
+    assert len(slices) == len(secret) - 3, "sentinel repeats a 4-character run"
+    leaked = sorted(piece for piece in slices if piece in text)
+    assert not leaked, f"part of a secret reached the output: {leaked}"
+
+
 @pytest.fixture(autouse=True)
 def _fresh_config() -> Iterator[None]:
     """Each test sets its own AKAHU_* env, so the process-wide config cache must not leak."""
