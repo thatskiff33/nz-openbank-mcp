@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hmac
 import json
@@ -11,12 +12,13 @@ import os
 import stat
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, SupportsFloat, cast, override
 from urllib.parse import urlparse
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from fastmcp.server.auth import AccessToken as FastMCPAccessToken
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.auth.jwt_issuer import derive_jwt_key
@@ -46,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 GOOGLE_OAUTH_SCOPES = ["openid", "email", "profile"]
 SECONDS_PER_DAY = 24 * 60 * 60
+# Unchanged from when the signing key encrypted the state directory, so that key
+# still works as a previous key while migrating to a separate one.
+STATE_STORAGE_SALT = "nz-openbank-mcp-oauth-storage"
 
 # FastMCP's OAuth proxy keeps dynamic client registrations in this collection
 # with no expiry of its own.
@@ -77,6 +82,16 @@ class StaticBearerAuthProvider(AuthProvider):
         return None
 
 
+@dataclass(frozen=True)
+class StateRotation:
+    """Counts from one pass over the stored entries."""
+
+    rotated: int
+    current: int
+    undecryptable: int
+    unencrypted: int
+
+
 class DurableOAuthStorage(FernetEncryptionWrapper):
     """Encrypted file store whose `cull()` deletes expired entries from disk.
 
@@ -89,9 +104,15 @@ class DurableOAuthStorage(FernetEncryptionWrapper):
     successful sign-in or token refresh.
     """
 
-    def __init__(self, files: FileTreeStore, fernet: Fernet, registrations: Path) -> None:
-        super().__init__(key_value=files, fernet=fernet, raise_on_decryption_error=False)
+    def __init__(
+        self, files: FileTreeStore, directory: Path, fernets: Sequence[Fernet], registrations: Path
+    ) -> None:
+        super().__init__(
+            key_value=files, fernet=MultiFernet(fernets), raise_on_decryption_error=False
+        )
         self._files = files
+        self._directory = directory
+        self._fernets = list(fernets)
         self._registrations = registrations
 
     @override
@@ -137,6 +158,53 @@ class DurableOAuthStorage(FernetEncryptionWrapper):
         return await asyncio.to_thread(
             _add_missing_expiry, self._registrations, CLIENT_REGISTRATION_TTL_SECONDS
         )
+
+    def rotate_entries(self) -> StateRotation:
+        """Re-encrypt every stored entry under the newest key.
+
+        FileTreeStore cannot list its keys, so this walks the entry files the
+        store reads: regular `*.json` files directly inside each collection
+        directory (collection `-info.json` files sit one level up). Entries the
+        newest key decrypts are left alone, entries only an older key decrypts
+        are re-encrypted in place, and entries no key decrypts are counted and
+        left alone. Only the encrypted payload changes; expiry and the other
+        fields are kept.
+        """
+        newest = self._fernets[0]
+        every_key = MultiFernet(self._fernets)
+        counts = dict.fromkeys(("rotated", "current", "undecryptable", "unencrypted"), 0)
+        changed: set[Path] = set()
+        for path in _entry_files(self._directory):
+            try:
+                entry = json.loads(path.read_text(encoding="utf-8"))
+                value = entry["value"]
+                if isinstance(value, dict) and "__encrypted_data__" not in value:
+                    # The encryption wrapper passes such a value through as it is.
+                    counts["unencrypted"] += 1
+                    continue
+                token = base64.b64decode(value["__encrypted_data__"], validate=True)
+            except OSError, ValueError, KeyError, TypeError:
+                counts["undecryptable"] += 1
+                continue
+            try:
+                newest.decrypt(token)
+            except InvalidToken:
+                pass
+            else:
+                counts["current"] += 1
+                continue
+            try:
+                rotated = every_key.rotate(token)
+            except InvalidToken:
+                counts["undecryptable"] += 1
+                continue
+            value["__encrypted_data__"] = base64.b64encode(rotated).decode("ascii")
+            _replace_file(path, json.dumps(entry))
+            changed.add(path.parent)
+            counts["rotated"] += 1
+        for directory in sorted(changed):
+            _fsync_directory(directory)
+        return StateRotation(**counts)
 
 
 def _registration_ttl(collection: str | None, ttl: SupportsFloat | None) -> SupportsFloat | None:
@@ -184,29 +252,57 @@ def _add_missing_expiry(directory: Path, ttl_seconds: float) -> int:
     return changed
 
 
+def _entry_files(root: Path) -> list[Path]:
+    # Symlinks are skipped: the store refuses any that lead outside its root,
+    # and replacing one would turn its target into a readable entry.
+    return [
+        path
+        for collection in sorted(root.iterdir())
+        if collection.is_dir() and not collection.is_symlink()
+        for path in sorted(collection.iterdir())
+        if path.suffix == ".json" and stat.S_ISREG(path.lstat().st_mode)
+    ]
+
+
 def _replace_file(path: Path, text: str) -> None:
-    """Replace a file atomically, keeping its permission bits."""
+    """Write text over path atomically, keeping its permission bits."""
     mode = stat.S_IMODE(path.stat().st_mode)
-    descriptor, staged = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    fd, temp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(text)
-            file.flush()
-            os.fsync(file.fileno())
-        os.chmod(staged, mode)
-        os.replace(staged, path)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, mode)
+        os.replace(temp, path)
     except BaseException:
         with contextlib.suppress(OSError):
-            os.unlink(staged)
+            os.unlink(temp)
         raise
 
 
-def durable_client_storage(state_dir: Path, signing_key: str) -> DurableOAuthStorage:
+def _fsync_directory(directory: Path) -> None:
+    # Makes the renames durable on POSIX. Windows cannot open a directory, and
+    # a failure here leaves the renames done, only not yet flushed.
+    with contextlib.suppress(OSError):
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def durable_client_storage(state_dir: Path, keys: Sequence[str]) -> DurableOAuthStorage:
     """Encrypted on-disk store for OAuth client registrations and upstream tokens.
 
-    Rotating the signing key makes existing entries undecryptable; they are read
-    as misses, so clients re-register instead of the server failing.
+    keys are newest first: writes use the first, reads accept any of them, so a
+    previous key keeps existing entries readable during a rotation. Entries no
+    key decrypts are read as misses, so clients re-register instead of the
+    server failing.
     """
+    # A str is a Sequence[str] too, and would make one key per character.
+    if isinstance(keys, str):
+        raise TypeError("keys must be a list of keys, not a single str")
     directory = state_dir / "oauth-proxy"
     try:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -221,11 +317,12 @@ def durable_client_storage(state_dir: Path, signing_key: str) -> DurableOAuthSto
         raise ValueError(
             f"NZ_OPENBANK_MCP_STATE_DIR is not writable: {state_dir} ({exc.strerror})"
         ) from exc
-    encryption_key = derive_jwt_key(
-        low_entropy_material=signing_key, salt="nz-openbank-mcp-oauth-storage"
-    )
+    fernets = [
+        Fernet(key=derive_jwt_key(low_entropy_material=key, salt=STATE_STORAGE_SALT))
+        for key in keys
+    ]
     registrations = directory / collections.sanitize(value=CLIENT_REGISTRATION_COLLECTION)
-    return DurableOAuthStorage(store, Fernet(key=encryption_key), registrations)
+    return DurableOAuthStorage(store, directory, fernets, registrations)
 
 
 class AllowlistedGoogleOAuthProvider(GoogleProvider):

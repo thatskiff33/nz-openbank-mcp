@@ -144,8 +144,26 @@ collect plugin settings yet.
 ### Codex, Grok Build
 
 Neither host can prompt for a plugin secret, so the tokens come from the
-environment you start the host in. Read them from your OS secret store rather
-than writing them into a dotfile:
+environment you start the host in. Keep them in your OS secret store rather
+than writing them into a dotfile. Store each token once; each command prompts
+for the value, so it stays out of your shell history:
+
+```bash
+# macOS (login keychain)
+security add-generic-password -s akahu-user-token -a "$USER" -U -w
+security add-generic-password -s akahu-app-token -a "$USER" -U -w
+# Linux (libsecret)
+secret-tool store --label="Akahu user token" service akahu-user-token
+secret-tool store --label="Akahu app token" service akahu-app-token
+```
+
+On Windows, set the two variables in the environment the host starts in by
+whatever means you trust.
+
+Then read them into the environment, either in a small wrapper script that
+exports them and then runs `codex` or `grok`, or in your shell profile
+(`~/.zshrc`, `~/.bashrc`). A wrapper keeps the tokens out of every other
+program you start from that shell.
 
 ```bash
 # macOS
@@ -282,6 +300,13 @@ when `AKAHU_ENV_FILE` names one (process values win). It never picks up a
 | `AKAHU_BASE_URL` | `https://api.akahu.io/v1` | Must stay on `api.akahu.io` unless the next setting is on |
 | `AKAHU_ALLOW_CUSTOM_BASE_URL` | `false` | Allow another API host; honoured only from the process environment, never from an env file |
 
+The Codex, Grok Build and Cursor launch specs set only five of these: the two
+tokens, `AKAHU_READ_ONLY`, `AKAHU_AUTOMATION_BYPASS` and
+`AKAHU_MASK_ACCOUNTS`, and Codex forwards nothing else. To be sure another one
+reaches the server, such as the timeout or log level, run the server from your
+own MCP entry (for example `uvx nz-openbank-mcp` with its own `env`) instead of
+the plugin.
+
 The server logs a warning at startup when a custom API host is in use. Set
 `AKAHU_ENV_FILE` and `AKAHU_ALLOW_CUSTOM_BASE_URL` only in your own shell or
 host config, never in project files of a repository you cloned.
@@ -400,7 +425,8 @@ cd nz-openbank-mcp
 uv sync --extra dev
 uv run pytest                 # 100% line and branch coverage is required
 uv run ruff check . && uv run mypy src
-FASTMCP_ENV_FILE=/dev/null uv run fastmcp dev src/nz_openbank_mcp/server.py
+FASTMCP_ENV_FILE=/dev/null FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=false \
+  uv run fastmcp dev src/nz_openbank_mcp/server.py
 ```
 
 To use a local checkout from Claude Code:
