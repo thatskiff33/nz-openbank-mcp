@@ -37,8 +37,8 @@ boundaries, mitigations and residual risks in detail.
 - **Local by default.** The stdio server (plugin and Desktop Extension) has no
   network listener. In Claude Code and the Desktop Extension, tokens come from
   the host's keychain-backed settings, and Cursor keeps them in its plugin
-  settings. Codex, Grok Build and a plain `uvx` run read them from the
-  environment the server starts in.
+  settings. Codex, Grok Build and a plain `uvx` or `npx` run read them from
+  the environment the server starts in.
 - **HTTP mode** is opt-in and requires authentication:
   - `bearer`: a static token of at least 32 characters, compared in constant time.
   - `oauth`: the server is the OAuth authorization server with Google as the

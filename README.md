@@ -150,8 +150,8 @@ for the value, so it stays out of your shell history:
 
 ```bash
 # macOS (login keychain)
-security add-generic-password -s akahu-user-token -a "$USER" -w
-security add-generic-password -s akahu-app-token -a "$USER" -w
+security add-generic-password -s akahu-user-token -a "$USER" -U -w
+security add-generic-password -s akahu-app-token -a "$USER" -U -w
 # Linux (libsecret)
 secret-tool store --label="Akahu user token" service akahu-user-token
 secret-tool store --label="Akahu app token" service akahu-app-token
@@ -302,9 +302,10 @@ when `AKAHU_ENV_FILE` names one (process values win). It never picks up a
 
 The Codex, Grok Build and Cursor launch specs set only five of these: the two
 tokens, `AKAHU_READ_ONLY`, `AKAHU_AUTOMATION_BYPASS` and
-`AKAHU_MASK_ACCOUNTS`, and Codex forwards nothing else. To set another one,
-such as the timeout or log level, run the server from your own MCP entry (for
-example `uvx nz-openbank-mcp` with its own `env`) instead of the plugin.
+`AKAHU_MASK_ACCOUNTS`, and Codex forwards nothing else. To be sure another one
+reaches the server, such as the timeout or log level, run the server from your
+own MCP entry (for example `uvx nz-openbank-mcp` with its own `env`) instead of
+the plugin.
 
 The server logs a warning at startup when a custom API host is in use. Set
 `AKAHU_ENV_FILE` and `AKAHU_ALLOW_CUSTOM_BASE_URL` only in your own shell or
