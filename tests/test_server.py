@@ -658,12 +658,15 @@ async def test_oauth_state_is_culled_while_the_server_runs(
     from nz_openbank_mcp.server import build_server
 
     state = MagicMock(spec=DurableOAuthStorage)
+    state.expire_legacy_registrations = AsyncMock(side_effect=RuntimeError("disk"))
     state.cull = AsyncMock(side_effect=[RuntimeError("disk"), None])
     with caplog.at_level(logging.WARNING):
         async with Client(build_server(oauth_state=state)) as client:
             await client.list_tools()
             await asyncio.sleep(0)
+    state.expire_legacy_registrations.assert_awaited_once()
     state.cull.assert_awaited_once()
+    assert "Setting an expiry on older OAuth client registrations failed" in caplog.text
     assert "OAuth state cull failed" in caplog.text
 
 
@@ -675,11 +678,13 @@ async def test_cull_loop_repeats_on_its_interval(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(server_mod, "STATE_CULL_INTERVAL_SECONDS", 0)
     state = MagicMock()
+    state.expire_legacy_registrations = AsyncMock(return_value=0)
     state.cull = AsyncMock()
     task = asyncio.create_task(server_mod._cull_periodically(state))
     for _ in range(5):
         await asyncio.sleep(0)
     task.cancel()
+    state.expire_legacy_registrations.assert_awaited_once()
     assert state.cull.await_count >= 2
 
 

@@ -43,6 +43,15 @@ STATE_CULL_INTERVAL_SECONDS = 3600.0
 
 
 async def _cull_periodically(state: DurableOAuthStorage) -> None:
+    try:
+        changed = await state.expire_legacy_registrations()
+    except Exception:
+        logger.warning(
+            "Setting an expiry on older OAuth client registrations failed", exc_info=True
+        )
+    else:
+        if changed:
+            logger.info("Set an expiry on %d older OAuth client registrations", changed)
     while True:
         try:
             await state.cull()
@@ -78,6 +87,7 @@ def build_server(
     """Construct the root FastMCP server with all sub-servers mounted.
 
     oauth_state, if given, is culled of expired entries at startup and hourly.
+    At startup, stored client registrations without an expiry are given one.
     """
     mcp: FastMCP[Any] = FastMCP(
         "nz-openbank-mcp",
