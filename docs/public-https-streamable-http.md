@@ -87,7 +87,11 @@ OAuth mode refuses to start without these:
   registrations and the upstream Google tokens behind issued sessions.
   `nz-openbank-http.service` sets it to `/var/lib/nz-openbank-http` and creates
   that directory via `StateDirectory=`; the server keeps its `oauth-proxy/`
-  subdirectory at mode 0700 and deletes expired entries hourly.
+  subdirectory at mode 0700 and deletes expired entries hourly. A client
+  registration expires 30 days after its last successful sign-in or token
+  refresh. At most 500 unexpired registrations are kept: once there are 500,
+  `/register` refuses new clients until older registrations expire, and
+  connectors already registered keep working.
 - `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY`: encrypts everything in the state
   directory. Same length and character rules as the signing key, and it must
   differ from it. Generate it separately with `openssl rand -base64 48`.
@@ -102,6 +106,28 @@ Set only while rotating:
 At every OAuth startup the server also logs a warning with the number of
 stored entries that none of the configured keys decrypts. Those read as
 missing, so their clients register and sign in again.
+
+Connector sessions last `NZ_OPENBANK_MCP_SESSION_DAYS` days from the Google
+sign-in (a whole number from 1 to 90, default 30; any other value stops the
+server at startup), plus at most one access-token lifetime (about an hour);
+after that the connector asks the user to sign in with Google again. Each
+refresh issues a new refresh token with the same deadline, so regular use
+does not extend it. The extra hour comes from the last access token, which
+FastMCP can renew from Google without checking the deadline. The setting is a
+fallback: FastMCP uses it while Google's token response omits
+`refresh_expires_in`, and uses Google's value if one is sent.
+
+The deadline is stored with each session when it starts. Changing
+`NZ_OPENBANK_MCP_SESSION_DAYS` applies only to sessions started afterwards,
+and sessions started before this release keep their stored one-year expiry
+until they are ended. Removing an account from the allowlist and restarting
+the service blocks it on its next request, because the server reads the
+allowlist at startup. To end every session at once, for example after a
+stolen token or to apply a new session length to older sessions, follow
+[Sign Out Every Connector](secrets-operations.md#sign-out-every-connector).
+If the signing key may have leaked, follow
+[Rotate OAuth JWT Signing Key](secrets-operations.md#rotate-oauth-jwt-signing-key)
+instead.
 
 Allowlist semantics:
 
@@ -272,9 +298,15 @@ path-aware authorization-server discovery. If you change
 `NZ_OPENBANK_MCP_PUBLIC_BASE_URL` or `NZ_OPENBANK_MCP_HTTP_PATH`, change the
 paths in the Caddy file to match.
 
-The example configures no rate limit. It includes a commented `rate_limit`
-block for the OAuth endpoints, which works only in a Caddy built with the
-[caddy-ratelimit](https://github.com/mholt/caddy-ratelimit) plugin.
+The example rate limits the OAuth endpoints per client IP: 30 requests a
+minute across `/authorize`, `/token`, `/register`, `/auth/callback` and
+`/consent`, and 10 registrations an hour on `/register`. Excess requests get
+HTTP 429. The `rate_limit` directive needs a Caddy built with the
+[caddy-ratelimit](https://github.com/mholt/caddy-ratelimit) module, for
+example with `xcaddy build --with github.com/mholt/caddy-ratelimit`; stock
+Caddy fails validation with `unrecognized directive: rate_limit`. If another
+proxy or CDN sits in front of Caddy, set `trusted_proxies` and key the zones on
+`{client_ip}`, or every request shares the proxy's address.
 
 Verify and reload Caddy:
 

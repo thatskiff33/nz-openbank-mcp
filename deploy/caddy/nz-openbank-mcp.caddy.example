@@ -10,9 +10,20 @@
 # path under /openbank-mcp gets a 404 from Caddy and never reaches the backend.
 # Request bodies over 1MB are refused with HTTP 413.
 #
-# No rate limit is configured. Stock Caddy has no rate-limit directive; the
-# commented example below needs a Caddy built with the caddy-ratelimit plugin
-# (github.com/mholt/caddy-ratelimit). Its numbers are examples, not tuned values.
+# The OAuth endpoints are rate limited per client IP. /register is open to
+# anyone and stores a record on disk, so it gets its own tighter limit; a
+# normal sign-in makes one registration and a handful of OAuth requests.
+# Excess requests get HTTP 429. The numbers are starting points, not tuned
+# values.
+#
+# rate_limit is not in stock Caddy: it needs the caddy-ratelimit module
+# (github.com/mholt/caddy-ratelimit), added with
+#   xcaddy build --with github.com/mholt/caddy-ratelimit
+# or `caddy add-package github.com/mholt/caddy-ratelimit`. Stock Caddy rejects
+# this file with "unrecognized directive: rate_limit". The limits sit in a
+# route block so no global `order` option is needed. {remote_host} is the
+# connecting IP; if another proxy or CDN sits in front of Caddy, configure
+# trusted_proxies and key on {client_ip} instead.
 
 mcp.example.com {
     # OAuth discovery metadata, served at the host root for the /openbank-mcp
@@ -41,18 +52,28 @@ mcp.example.com {
                 max_size 1MB
             }
 
-            # rate_limit {
-            #     zone openbank_oauth {
-            #         match {
-            #             path /authorize /token /register /auth/callback /consent
-            #         }
-            #         key {remote_host}
-            #         events 30
-            #         window 1m
-            #     }
-            # }
+            route {
+                rate_limit {
+                    zone openbank_oauth {
+                        match {
+                            path /authorize /token /register /auth/callback /consent
+                        }
+                        key {remote_host}
+                        events 30
+                        window 1m
+                    }
+                    zone openbank_register {
+                        match {
+                            path /register
+                        }
+                        key {remote_host}
+                        events 10
+                        window 1h
+                    }
+                }
 
-            reverse_proxy http://127.0.0.1:8091
+                reverse_proxy http://127.0.0.1:8091
+            }
         }
 
         handle {

@@ -14,7 +14,7 @@ from fastmcp.exceptions import ToolError
 
 from nz_openbank_mcp import deps
 from nz_openbank_mcp.client import check_akahu_id
-from nz_openbank_mcp.safety import describe_request, require_write_consent
+from nz_openbank_mcp.safety import check_list_length, describe_request, require_write_consent
 from nz_openbank_mcp.tool_metadata import (
     OPEN_WORLD_WRITE_ANNOTATIONS,
     READ_ONLY_ANNOTATIONS,
@@ -46,6 +46,7 @@ async def get_me() -> dict[str, Any]:
 async def _check_name_args(_ctx: Any, kw: dict[str, Any]) -> None:
     if not (kw.get("family_name") or "").strip():
         raise ToolError("family_name must not be blank.")
+    check_list_length("initials", kw.get("initials"))
     if kw.get("account_id") is not None:
         if not kw["account_id"].strip():
             raise ToolError("account_id must not be blank; omit it to check every source.")
@@ -56,7 +57,7 @@ def _describe_check(kw: dict[str, Any]) -> str:
     scope = "one account" if kw.get("account_id") is not None else "every connected source"
     return describe_request(
         f"Send this name to Akahu to check against the holder of {scope}. "
-        "This sends an identity check to your bank and may incur a per-call charge.",
+        "Akahu may charge for each successful check, depending on your app's plan.",
         [
             ("family name", kw.get("family_name")),
             ("given name", kw.get("given_name")),
@@ -90,8 +91,9 @@ async def verify_name(
     identity source the user has connected (POST /verify/name).
 
     Requires the appropriate Personal-App scope grant in your Akahu portal;
-    without it Akahu returns 403 Forbidden. May incur a per-call charge from
-    your bank. Always elicits user confirmation (not bypass-eligible).
+    without it Akahu returns 403 Forbidden. Akahu may charge for each
+    successful check, depending on your app's plan. Always elicits user
+    confirmation (not bypass-eligible).
 
     Returns {"success": bool, "item": dict | None, "message": str | None}
     where item is Akahu's match-result envelope (shape documented at

@@ -109,7 +109,7 @@ def test_env_file_cannot_opt_in_to_custom_base_url(
     monkeypatch.setenv("AKAHU_ENV_FILE", str(env_file))
 
     with pytest.raises(
-        ValidationError, match=re.escape("base_url must be on https://api.akahu.io")
+        ValidationError, match=re.escape("AKAHU_BASE_URL must be on https://api.akahu.io")
     ):
         AkahuConfig()
 
@@ -217,7 +217,7 @@ def test_custom_host_still_requires_https(fake_env: None, monkeypatch: pytest.Mo
     monkeypatch.setenv("AKAHU_ALLOW_CUSTOM_BASE_URL", "true")
     monkeypatch.setenv("AKAHU_BASE_URL", "http://akahu-mock.example/v1")
 
-    with pytest.raises(ValidationError, match="base_url must use https"):
+    with pytest.raises(ValidationError, match="AKAHU_BASE_URL must use https"):
         AkahuConfig()
 
 

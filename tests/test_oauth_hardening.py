@@ -13,6 +13,7 @@ from key_value.aio.stores.memory import MemoryStore
 from pydantic import ValidationError
 from starlette.testclient import TestClient
 
+from nz_openbank_mcp import http_auth
 from nz_openbank_mcp.config import DEFAULT_ALLOWED_REDIRECT_URIS, McpHttpConfig, McpOAuthConfig
 from nz_openbank_mcp.http_auth import (
     AllowlistedGoogleOAuthProvider,
@@ -713,6 +714,28 @@ def test_http_server_storage_is_encrypted_file_store(fake_env: None, tmp_path: P
     assert isinstance(mcp.auth._client_storage, FernetEncryptionWrapper)  # type: ignore[union-attr]
 
 
+@pytest.mark.parametrize("days", [1, 7, 90])
+def test_session_days_setting_reaches_the_provider(
+    fake_env: None, tmp_path: Path, days: int
+) -> None:
+    from nz_openbank_mcp.server import build_http_server
+
+    mcp = build_http_server(
+        McpHttpConfig(auth_mode="oauth"),
+        _oauth_config(state_dir=str(tmp_path), session_days=days),
+    )
+
+    assert mcp.auth._fallback_refresh_token_expiry_seconds == days * 24 * 60 * 60  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("days", [0, 91, 1.5, True])
+def test_session_days_rejects_values_outside_1_to_90(days: object) -> None:
+    with pytest.raises(
+        ValidationError, match="NZ_OPENBANK_MCP_SESSION_DAYS must be a whole number from 1 to 90"
+    ):
+        _oauth_config(session_days=days)
+
+
 def test_registrations_survive_restart_encrypted(fake_env: None, tmp_path: Path) -> None:
     import asyncio
     import json
@@ -883,3 +906,863 @@ async def test_rotation_keeps_the_file_mode(tmp_path: Path) -> None:
 
     assert _rotate(tmp_path, [NEW_STATE_KEY, STATE_KEY]).rotated == 1
     assert stat.S_IMODE(path.stat().st_mode) == 0o640
+
+
+class _GoogleRefresh:
+    """Stands in for the upstream OAuth client during a refresh."""
+
+    def __init__(self, response: dict[str, Any]) -> None:
+        self.response = response
+
+    async def refresh_token(self, **_: Any) -> dict[str, Any]:
+        return dict(self.response)
+
+
+@pytest.mark.parametrize(
+    "refresh_response",
+    [
+        # Google's usual refresh response: no new refresh token.
+        {"access_token": "g-access-2", "expires_in": 3599, "token_type": "Bearer"},
+        # A rotated refresh token, still with no refresh-token lifetime.
+        {
+            "access_token": "g-access-2",
+            "refresh_token": "g-refresh-2",
+            "expires_in": 3599,
+            "token_type": "Bearer",
+        },
+    ],
+)
+async def test_connector_session_ends_30_days_after_sign_in(
+    monkeypatch: pytest.MonkeyPatch, refresh_response: dict[str, Any]
+) -> None:
+    import time
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.oauth_proxy.models import ClientCode
+    from mcp.server.auth.provider import AuthorizationCode, TokenError
+    from mcp.shared.auth import OAuthClientInformationFull
+    from pydantic import AnyUrl
+
+    day = 24 * 60 * 60
+    signed_in = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: float(signed_in))
+
+    # The session length comes from the config default, as an unset environment gives.
+    provider = _provider(session_days=_oauth_config().session_days)
+    provider.get_routes("/mcp")  # creates the JWT issuer, as mounting the server does
+    provider._token_validator.verify_token = AsyncMock(  # type: ignore[method-assign]
+        return_value=_access("owner@example.com")
+    )
+    client = OAuthClientInformationFull(
+        client_id="connector", redirect_uris=[AnyUrl("http://localhost:3000/callback")]
+    )
+    await provider._code_store.put(
+        key="c1",
+        value=ClientCode(
+            code="c1",
+            client_id="connector",
+            redirect_uri="http://localhost:3000/callback",
+            code_challenge=None,
+            code_challenge_method="S256",
+            scopes=["openid", "email", "profile"],
+            # Google's token response carries no refresh-token lifetime.
+            idp_tokens={
+                "access_token": "g-access",
+                "refresh_token": "g-refresh",
+                "expires_in": 3599,
+                "token_type": "Bearer",
+            },
+            expires_at=signed_in + 300,
+            created_at=signed_in,
+        ),
+        ttl=300,
+    )
+    signed = await provider.exchange_authorization_code(
+        client,
+        AuthorizationCode(
+            code="c1",
+            scopes=["openid", "email", "profile"],
+            expires_at=signed_in + 300,
+            client_id="connector",
+            code_challenge="unused",
+            redirect_uri=AnyUrl("http://localhost:3000/callback"),
+            redirect_uri_provided_explicitly=True,
+        ),
+    )
+    assert signed.refresh_token is not None
+
+    def expiry(refresh_token: str) -> int:
+        return int(
+            provider.jwt_issuer.verify_token(refresh_token, expected_token_use="refresh")["exp"]
+        )
+
+    assert expiry(signed.refresh_token) == signed_in + 30 * day
+
+    @asynccontextmanager
+    async def upstream() -> Any:
+        yield _GoogleRefresh(refresh_response)
+
+    monkeypatch.setattr(provider, "_upstream_oauth_client", upstream)
+    monkeypatch.setattr(time, "time", lambda: float(signed_in + 10 * day))
+    stored = await provider.load_refresh_token(client, signed.refresh_token)
+    assert stored is not None
+    refreshed = await provider.exchange_refresh_token(client, stored, stored.scopes)
+
+    # Refreshing rotates the token but keeps the sign-in deadline: it does not slide.
+    assert refreshed.refresh_token is not None
+    assert refreshed.refresh_token != signed.refresh_token
+    assert expiry(refreshed.refresh_token) == signed_in + 30 * day
+
+    # One second before the deadline a refresh still works. At the deadline itself
+    # FastMCP gives the new token at least one second, so the last refresh is
+    # checked just before it.
+    monkeypatch.setattr(time, "time", lambda: float(signed_in + 30 * day - 1))
+    stored = await provider.load_refresh_token(client, refreshed.refresh_token)
+    assert stored is not None
+    last = await provider.exchange_refresh_token(client, stored, stored.scopes)
+    assert last.refresh_token is not None
+    assert expiry(last.refresh_token) == signed_in + 30 * day
+
+    # One second after the deadline the stored token carries the sign-in deadline
+    # and FastMCP refuses to refresh it.
+    monkeypatch.setattr(time, "time", lambda: float(signed_in + 30 * day + 1))
+    stored = await provider.load_refresh_token(client, last.refresh_token)
+    assert stored is not None
+    assert stored.expires_at is not None
+    assert stored.expires_at <= signed_in + 30 * day
+    with pytest.raises(TokenError):
+        await provider.exchange_refresh_token(client, stored, stored.scopes)
+
+
+_CONNECTOR_REGISTRATION = {
+    "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+    "token_endpoint_auth_method": "none",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"],
+}
+
+
+def _authorize_params(client_id: str) -> dict[str, str]:
+    return {
+        "client_id": client_id,
+        "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+        "response_type": "code",
+        "code_challenge": "x" * 43,
+        "code_challenge_method": "S256",
+    }
+
+
+def _durable_app(tmp_path: Path) -> tuple[Any, Any]:
+    from nz_openbank_mcp.server import build_http_server
+
+    cfg = McpHttpConfig(auth_mode="oauth")
+    mcp = build_http_server(cfg, _oauth_config(state_dir=str(tmp_path)))
+    return mcp, mcp.http_app(path=cfg.path, transport="streamable-http")
+
+
+def _registration_files(tmp_path: Path) -> list[Path]:
+    return list((tmp_path / "oauth-proxy").glob("S_mcp_oauth_proxy_clients-*/*.json"))
+
+
+def _client_info(client_id: str) -> Any:
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    return OAuthClientInformationFull(
+        client_id=client_id,
+        redirect_uris=["https://claude.ai/api/mcp/auth_callback"],  # type: ignore[list-item]
+        token_endpoint_auth_method="none",
+    )
+
+
+async def _registration_ttl(storage: Any, client_id: str) -> float | None:
+    _, ttl = await storage.ttl(key=client_id, collection=http_auth.CLIENT_REGISTRATION_COLLECTION)
+    return ttl  # type: ignore[no-any-return]
+
+
+def test_registration_ttl_is_thirty_days() -> None:
+    assert http_auth.CLIENT_REGISTRATION_TTL_SECONDS == 30 * 24 * 60 * 60
+
+
+def test_registration_limit_is_500() -> None:
+    assert http_auth.MAX_CLIENT_REGISTRATIONS == 500
+
+
+async def test_registration_is_stored_with_the_ttl(fake_env: None, tmp_path: Path) -> None:
+    mcp, app = _durable_app(tmp_path)
+    with TestClient(app) as client:
+        client_id = client.post("/register", json=_CONNECTOR_REGISTRATION).json()["client_id"]
+
+    storage = mcp.auth._client_storage  # type: ignore[union-attr]
+    value, ttl = await storage.ttl(
+        key=client_id, collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    )
+    assert value is not None
+    assert ttl == pytest.approx(http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60)
+
+
+async def test_registration_older_than_the_ttl_is_treated_as_missing(
+    fake_env: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 0.05)
+    mcp, app = _durable_app(tmp_path)
+    with TestClient(app) as client:
+        client_id = client.post("/register", json=_CONNECTOR_REGISTRATION).json()["client_id"]
+        await asyncio.sleep(0.1)
+
+        refresh = client.post(
+            "/token",
+            data={"grant_type": "refresh_token", "refresh_token": "r", "client_id": client_id},
+        )
+        assert refresh.status_code == 401
+        assert refresh.json()["error"] == "invalid_client"
+
+        authorize = client.get("/authorize", params=_authorize_params(client_id))
+        assert authorize.status_code == 400
+        assert "registration_endpoint" in authorize.json()
+
+    assert await mcp.auth.get_client(client_id) is None  # type: ignore[union-attr]
+    assert _registration_files(tmp_path) != []
+    await mcp.auth._client_storage.cull()  # type: ignore[union-attr]
+    assert _registration_files(tmp_path) == []
+
+
+async def test_looking_up_a_registration_does_not_renew_it(
+    fake_env: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 60)
+    mcp, app = _durable_app(tmp_path)
+    with TestClient(app) as client:
+        client_id = client.post("/register", json=_CONNECTOR_REGISTRATION).json()["client_id"]
+        monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 3600)
+        client.get("/authorize", params=_authorize_params(client_id))
+        client.post(
+            "/token",
+            data={"grant_type": "refresh_token", "refresh_token": "r", "client_id": client_id},
+        )
+
+    assert await mcp.auth.get_client(client_id) is not None  # type: ignore[union-attr]
+    ttl = await _registration_ttl(mcp.auth._client_storage, client_id)  # type: ignore[union-attr]
+    assert ttl == pytest.approx(60, abs=10)
+
+
+async def _registered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AllowlistedGoogleOAuthProvider, Any, Any]:
+    """A provider on durable storage with one client registered under a 60 s TTL."""
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    provider = _provider(client_storage=storage)
+    monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 60)
+    await provider.register_client(_client_info("connector"))
+    monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 3600)
+    return provider, storage, await provider.get_client("connector")
+
+
+async def test_successful_sign_in_renews_the_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.providers.google import GoogleProvider
+    from mcp.shared.auth import OAuthToken
+
+    provider, storage, client = await _registered(tmp_path, monkeypatch)
+    await _stub_code_store(provider, {"access_token": "upstream"})
+    provider._token_validator.verify_token = AsyncMock(  # type: ignore[method-assign]
+        return_value=_access("owner@example.com")
+    )
+    monkeypatch.setattr(
+        GoogleProvider,
+        "exchange_authorization_code",
+        AsyncMock(return_value=OAuthToken(access_token="issued")),
+    )
+    monkeypatch.setattr(
+        AllowlistedGoogleOAuthProvider,
+        "load_access_token",
+        AsyncMock(return_value=_access("owner@example.com")),
+    )
+
+    await provider.exchange_authorization_code(client, _Code("c1"))  # type: ignore[arg-type]
+
+    assert await _registration_ttl(storage, "connector") == pytest.approx(3600, abs=10)
+
+
+async def test_refused_sign_in_does_not_renew_the_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from mcp.server.auth.provider import TokenError
+
+    provider, storage, client = await _registered(tmp_path, monkeypatch)
+    await _stub_code_store(provider, {"access_token": "upstream"})
+    provider._token_validator.verify_token = AsyncMock(  # type: ignore[method-assign]
+        return_value=_access("stranger@example.org")
+    )
+
+    with pytest.raises(TokenError):
+        await provider.exchange_authorization_code(client, _Code("c1"))  # type: ignore[arg-type]
+
+    assert await _registration_ttl(storage, "connector") == pytest.approx(60, abs=10)
+
+
+async def test_successful_refresh_renews_the_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.providers.google import GoogleProvider
+    from mcp.shared.auth import OAuthToken
+
+    provider, storage, client = await _registered(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        GoogleProvider,
+        "exchange_refresh_token",
+        AsyncMock(return_value=OAuthToken(access_token="refreshed")),
+    )
+
+    token = await provider.exchange_refresh_token(client, object(), [])  # type: ignore[arg-type]
+
+    assert token.access_token == "refreshed"
+    assert await _registration_ttl(storage, "connector") == pytest.approx(3600, abs=10)
+
+
+async def test_failed_refresh_does_not_renew_the_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.providers.google import GoogleProvider
+    from mcp.server.auth.provider import TokenError
+
+    provider, storage, client = await _registered(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        GoogleProvider,
+        "exchange_refresh_token",
+        AsyncMock(side_effect=TokenError("invalid_grant", "expired")),
+    )
+
+    with pytest.raises(TokenError):
+        await provider.exchange_refresh_token(client, object(), [])  # type: ignore[arg-type]
+
+    assert await _registration_ttl(storage, "connector") == pytest.approx(60, abs=10)
+
+
+async def test_upstream_client_id_is_not_persisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.providers.google import GoogleProvider
+    from mcp.shared.auth import OAuthToken
+
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    provider = _provider(client_storage=storage)
+    monkeypatch.setattr(
+        GoogleProvider,
+        "exchange_refresh_token",
+        AsyncMock(return_value=OAuthToken(access_token="refreshed")),
+    )
+
+    upstream = await provider.get_client("google-client")
+    assert upstream is not None
+    await provider.exchange_refresh_token(upstream, object(), [])  # type: ignore[arg-type]
+
+    assert _registration_files(tmp_path) == []
+    assert (
+        await storage.get(key="google-client", collection=http_auth.CLIENT_REGISTRATION_COLLECTION)
+        is None
+    )
+
+
+async def test_registrations_are_refused_at_the_limit(
+    fake_env: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    monkeypatch.setattr(http_auth, "MAX_CLIENT_REGISTRATIONS", 3)
+    mcp, app = _durable_app(tmp_path)
+    with TestClient(app) as client, caplog.at_level(logging.WARNING):
+        existing = [
+            client.post("/register", json=_CONNECTOR_REGISTRATION).json()["client_id"]
+            for _ in range(3)
+        ]
+        refused = client.post("/register", json=_CONNECTOR_REGISTRATION)
+
+        assert refused.status_code == 400
+        assert refused.json()["error"] == "invalid_client_metadata"
+        assert "Try again later" in refused.json()["error_description"]
+
+        # Clients already registered keep working at the limit.
+        authorize = client.get(
+            "/authorize", params=_authorize_params(existing[0]), follow_redirects=False
+        )
+        assert authorize.status_code == 302
+
+    assert len(_registration_files(tmp_path)) == 3
+    for client_id in existing:
+        assert await mcp.auth.get_client(client_id) is not None  # type: ignore[union-attr]
+    assert "3 unexpired registrations stored, limit 3" in caplog.text
+    assert "expire 30 days after their last sign-in or token refresh" in caplog.text
+    assert "deleting oauth-proxy/" in caplog.text
+    assert "google-secret" not in caplog.text
+    assert SIGNING_KEY not in caplog.text
+
+
+async def test_existing_client_is_renewed_at_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.providers.google import GoogleProvider
+    from mcp.server.auth.provider import RegistrationError
+    from mcp.shared.auth import OAuthToken
+
+    monkeypatch.setattr(http_auth, "MAX_CLIENT_REGISTRATIONS", 1)
+    provider, storage, client = await _registered(tmp_path, monkeypatch)
+    with pytest.raises(RegistrationError):
+        await provider.register_client(_client_info("another"))
+    monkeypatch.setattr(
+        GoogleProvider,
+        "exchange_refresh_token",
+        AsyncMock(return_value=OAuthToken(access_token="refreshed")),
+    )
+
+    await provider.exchange_refresh_token(client, object(), [])  # type: ignore[arg-type]
+
+    assert await _registration_ttl(storage, "connector") == pytest.approx(3600, abs=10)
+
+
+async def test_expired_registrations_do_not_count_towards_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    monkeypatch.setattr(http_auth, "MAX_CLIENT_REGISTRATIONS", 2)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    provider = _provider(client_storage=storage)
+    monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 0.05)
+    await provider.register_client(_client_info("old-1"))
+    await provider.register_client(_client_info("old-2"))
+    await asyncio.sleep(0.1)
+    monkeypatch.setattr(http_auth, "CLIENT_REGISTRATION_TTL_SECONDS", 3600)
+
+    await provider.register_client(_client_info("new-1"))
+    await provider.register_client(_client_info("new-2"))
+
+    assert await provider.get_client("new-2") is not None
+    assert await storage.live_registration_count() == 2
+
+
+async def test_concurrent_registrations_cannot_overshoot_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from mcp.server.auth.provider import RegistrationError
+
+    monkeypatch.setattr(http_auth, "MAX_CLIENT_REGISTRATIONS", 5)
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    provider = _provider(client_storage=storage)
+
+    results = await asyncio.gather(
+        *(provider.register_client(_client_info(f"c{n}")) for n in range(20)),
+        return_exceptions=True,
+    )
+
+    refused = [r for r in results if isinstance(r, RegistrationError)]
+    assert len(refused) == 15
+    assert len(results) - len(refused) == 5
+    assert len(_registration_files(tmp_path)) == 5
+
+
+async def test_registrations_without_durable_storage_have_no_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(http_auth, "MAX_CLIENT_REGISTRATIONS", 0)
+    provider = _provider()
+
+    await provider.register_client(_client_info("memory"))
+
+    assert await provider.get_client("memory") is not None
+
+
+def test_a_registration_removed_while_counting_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "gone.json").write_text('{"value": {}}')
+    (tmp_path / "kept.json").write_text('{"value": {}}')
+    read_text = Path.read_text
+
+    def culled_meanwhile(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == "gone.json":
+            raise FileNotFoundError(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", culled_meanwhile)
+
+    assert http_auth._count_live_entries(tmp_path) == 1
+
+
+_BAD_REGISTRATION_FILES: list[bytes | None] = [
+    b"not json",
+    b"[]",
+    b'{"expires_at": 5}',
+    b'{"expires_at": "not a date"}',
+    b"\xff\xfe",
+    None,  # a directory named like a registration
+]
+
+
+def _write_bad_files(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for n, content in enumerate(_BAD_REGISTRATION_FILES):
+        path = directory / f"bad-{n}.json"
+        if content is None:
+            path.mkdir()
+        else:
+            path.write_bytes(content)
+
+
+@pytest.mark.parametrize("content", _BAD_REGISTRATION_FILES)
+def test_an_unreadable_registration_file_counts_as_live(
+    tmp_path: Path, content: bytes | None
+) -> None:
+    path = tmp_path / "bad.json"
+    if content is None:
+        path.mkdir()
+    else:
+        path.write_bytes(content)
+
+    assert http_auth._count_live_entries(tmp_path) == 1
+
+
+async def test_a_stray_registration_file_does_not_break_registration(tmp_path: Path) -> None:
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    _write_bad_files(storage._registrations)
+    provider = _provider(client_storage=storage)
+
+    await provider.register_client(_client_info("connector"))
+
+    assert await provider.get_client("connector") is not None
+    assert await storage.live_registration_count() == len(_BAD_REGISTRATION_FILES) + 1
+
+
+async def _legacy_registration(storage: Any, key: str) -> None:
+    from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+
+    # Write as the store did before registrations had a TTL.
+    await FernetEncryptionWrapper.put(
+        storage, key=key, value={"v": key}, collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    )
+
+
+async def test_bad_files_do_not_stop_older_registrations_getting_an_expiry(
+    tmp_path: Path,
+) -> None:
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    await _legacy_registration(storage, "legacy-1")
+    await _legacy_registration(storage, "legacy-2")
+    _write_bad_files(storage._registrations)
+
+    assert await storage.expire_legacy_registrations() == 2
+
+    for key in ("legacy-1", "legacy-2"):
+        assert await _registration_ttl(storage, key) == pytest.approx(
+            http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60
+        )
+        assert await storage.get(key=key, collection=http_auth.CLIENT_REGISTRATION_COLLECTION) == {
+            "v": key
+        }
+
+
+async def test_a_failed_rewrite_leaves_the_file_and_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    await _legacy_registration(storage, "legacy")
+    (before,) = storage._registrations.glob("*.json")
+    original = before.read_bytes()
+
+    def refuse(*_args: Any) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr(http_auth.os, "replace", refuse)
+
+    assert await storage.expire_legacy_registrations() == 0
+    assert before.read_bytes() == original
+    assert sorted(p.name for p in storage._registrations.iterdir()) == [before.name]
+
+
+async def test_setting_an_expiry_syncs_the_file_before_replacing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    await _legacy_registration(storage, "legacy")
+    calls: list[str] = []
+    fsync, replace = http_auth.os.fsync, http_auth.os.replace
+
+    def record_fsync(descriptor: int) -> None:
+        calls.append("fsync")
+        fsync(descriptor)
+
+    def record_replace(source: Any, target: Any) -> None:
+        calls.append("replace")
+        replace(source, target)
+
+    monkeypatch.setattr(http_auth.os, "fsync", record_fsync)
+    monkeypatch.setattr(http_auth.os, "replace", record_replace)
+
+    assert await storage.expire_legacy_registrations() == 1
+    assert calls == ["fsync", "replace"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+async def test_setting_an_expiry_keeps_the_file_mode(tmp_path: Path) -> None:
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    await _legacy_registration(storage, "legacy")
+    (path,) = storage._registrations.glob("*.json")
+    path.chmod(0o640)
+
+    assert await storage.expire_legacy_registrations() == 1
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    assert await _registration_ttl(storage, "legacy") is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra rights on Windows")
+async def test_setting_an_expiry_skips_symlinks(tmp_path: Path) -> None:
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    storage._registrations.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "elsewhere.json"
+    target.write_text('{"value": {}}')
+    link = storage._registrations / "link.json"
+    link.symlink_to(target)
+
+    assert await storage.expire_legacy_registrations() == 0
+
+    assert link.is_symlink()
+    assert target.read_text() == '{"value": {}}'
+
+
+async def test_registrations_from_before_the_ttl_are_given_one(tmp_path: Path) -> None:
+    from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    collection = http_auth.CLIENT_REGISTRATION_COLLECTION
+    # Write as the store did before registrations had a TTL.
+    await FernetEncryptionWrapper.put(storage, key="legacy", value={"v": 1}, collection=collection)
+    await storage.put(key="current", value={"v": 2}, collection=collection, ttl=60)
+    assert await _registration_ttl(storage, "legacy") is None
+
+    assert await storage.expire_legacy_registrations() == 1
+
+    assert await _registration_ttl(storage, "legacy") == pytest.approx(
+        http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60
+    )
+    assert await storage.get(key="legacy", collection=collection) == {"v": 1}
+    assert await _registration_ttl(storage, "current") == pytest.approx(60, abs=10)
+    assert await storage.expire_legacy_registrations() == 0
+    assert [p.suffix for p in _registration_files(tmp_path)] == [".json", ".json"]
+
+
+async def test_server_start_gives_older_registrations_an_expiry(
+    fake_env: None, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import asyncio
+    import logging
+
+    from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+
+    storage = durable_client_storage(tmp_path, [STATE_KEY])
+    await FernetEncryptionWrapper.put(
+        storage, key="legacy", value={"v": 1}, collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    )
+
+    mcp, app = _durable_app(tmp_path)
+    message = "Set an expiry on 1 older OAuth client registrations"
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"), TestClient(app):
+        # The pass runs in the background task the lifespan starts.
+        for _ in range(200):
+            if message in caplog.text:
+                break
+            await asyncio.sleep(0.01)
+
+    assert message in caplog.text
+
+    assert await _registration_ttl(mcp.auth._client_storage, "legacy") == pytest.approx(  # type: ignore[union-attr]
+        http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60
+    )
+
+
+async def test_bulk_registration_writes_get_the_ttl(tmp_path: Path) -> None:
+    store = durable_client_storage(tmp_path, [STATE_KEY])
+    await store.put_many(
+        keys=["c"], values=[{"v": 1}], collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    )
+    await store.put_many(keys=["t"], values=[{"v": 2}], collection="mcp-upstream-tokens")
+
+    _, client_ttl = await store.ttl(key="c", collection=http_auth.CLIENT_REGISTRATION_COLLECTION)
+    _, other_ttl = await store.ttl(key="t", collection="mcp-upstream-tokens")
+    assert client_ttl == pytest.approx(http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60)
+    assert other_ttl is None
+
+
+async def test_an_explicit_registration_ttl_is_kept(tmp_path: Path) -> None:
+    store = durable_client_storage(tmp_path, [STATE_KEY])
+    collection = http_auth.CLIENT_REGISTRATION_COLLECTION
+    await store.put(key="one", value={"v": 1}, collection=collection, ttl=5)
+    await store.put_many(keys=["many"], values=[{"v": 2}], collection=collection, ttl=5)
+
+    assert await _registration_ttl(store, "one") == pytest.approx(5, abs=1)
+    assert await _registration_ttl(store, "many") == pytest.approx(5, abs=1)
+
+
+def test_client_id_metadata_documents_are_off(fake_env: None) -> None:
+    from nz_openbank_mcp.server import build_http_server
+
+    cfg = McpHttpConfig(auth_mode="oauth")
+    app = build_http_server(cfg, _oauth_config(), oauth_client_storage=MemoryStore()).http_app(
+        path=cfg.path, transport="streamable-http"
+    )
+
+    with TestClient(app) as client:
+        metadata = client.get("/.well-known/oauth-authorization-server").json()
+
+    assert metadata.get("client_id_metadata_document_supported") is not True
+    assert metadata["registration_endpoint"].endswith("/register")
+
+
+async def test_a_url_client_id_is_never_fetched(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    import httpx
+    import respx
+
+    from nz_openbank_mcp.server import build_http_server
+
+    # FastMCP fetches CIMD documents with httpx2, which respx does not see, so
+    # the fetch function is replaced as well.
+    fetch = AsyncMock(side_effect=AssertionError("CIMD document fetched"))
+    monkeypatch.setattr("fastmcp.server.auth.cimd.ssrf_safe_fetch_response", fetch)
+    url_client_id = "https://client.example/oauth/client.json"
+    cfg = McpHttpConfig(auth_mode="oauth")
+    mcp = build_http_server(cfg, _oauth_config(), oauth_client_storage=MemoryStore())
+    app = mcp.http_app(path=cfg.path, transport="streamable-http")
+
+    with respx.mock(assert_all_called=False) as router:
+        document = router.get(url_client_id).mock(return_value=httpx.Response(200, json={}))
+        with TestClient(app) as client:
+            authorize = client.get("/authorize", params=_authorize_params(url_client_id))
+        assert await mcp.auth.get_client(url_client_id) is None  # type: ignore[union-attr]
+
+    assert authorize.status_code == 400
+    assert not document.called
+    fetch.assert_not_awaited()
+
+
+async def test_key_rotation_then_expiry_pass_keep_a_legacy_registration(tmp_path: Path) -> None:
+    import json
+
+    # A registration from before both changes: signing-key encryption, no expiry.
+    old = durable_client_storage(tmp_path, [SIGNING_KEY])
+    await _legacy_registration(old, "legacy")
+    (path,) = old._registrations.glob("*.json")
+    assert "expires_at" not in json.loads(path.read_text())
+
+    # Server build: re-encrypt under the state key, leaving the expiry alone.
+    migrating = durable_client_storage(tmp_path, [STATE_KEY, SIGNING_KEY])
+    assert migrating.rotate_entries().rotated == 1
+    assert "expires_at" not in json.loads(path.read_text())
+
+    # Lifespan: the expiry pass then adds the TTL and keeps the new ciphertext.
+    rotated = json.loads(path.read_text())["value"]
+    assert await migrating.expire_legacy_registrations() == 1
+    entry = json.loads(path.read_text())
+    assert entry["value"] == rotated
+    assert entry["expires_at"]
+
+    state_only = durable_client_storage(tmp_path, [STATE_KEY])
+    assert await state_only.get(
+        key="legacy", collection=http_auth.CLIENT_REGISTRATION_COLLECTION
+    ) == {"v": "legacy"}
+    assert await _registration_ttl(state_only, "legacy") == pytest.approx(
+        http_auth.CLIENT_REGISTRATION_TTL_SECONDS, abs=60
+    )
+
+
+async def test_rotating_the_signing_key_ends_sessions_while_state_stays_readable() -> None:
+    import time
+    from unittest.mock import AsyncMock
+
+    from fastmcp.server.auth.oauth_proxy.models import ClientCode
+    from mcp.server.auth.provider import AuthorizationCode, TokenError
+    from mcp.shared.auth import OAuthClientInformationFull
+    from pydantic import AnyUrl
+
+    # The state key is unchanged, so both providers read the same stored state.
+    storage = MemoryStore()
+
+    def provider_with(signing_key: str) -> Any:
+        provider = _provider(jwt_signing_key=signing_key, client_storage=storage)
+        provider.get_routes("/mcp")
+        provider._token_validator.verify_token = AsyncMock(
+            return_value=_access("owner@example.com")
+        )
+        return provider
+
+    before = provider_with(SIGNING_KEY)
+    now = int(time.time())
+    client = OAuthClientInformationFull(
+        client_id="connector", redirect_uris=[AnyUrl("http://localhost:3000/callback")]
+    )
+    await before._code_store.put(
+        key="c1",
+        value=ClientCode(
+            code="c1",
+            client_id="connector",
+            redirect_uri="http://localhost:3000/callback",
+            code_challenge=None,
+            code_challenge_method="S256",
+            scopes=["openid", "email", "profile"],
+            idp_tokens={
+                "access_token": "g-access",
+                "refresh_token": "g-refresh",
+                "expires_in": 3599,
+                "token_type": "Bearer",
+            },
+            expires_at=now + 300,
+            created_at=now,
+        ),
+        ttl=300,
+    )
+    signed = await before.exchange_authorization_code(
+        client,
+        AuthorizationCode(
+            code="c1",
+            scopes=["openid", "email", "profile"],
+            expires_at=now + 300,
+            client_id="connector",
+            code_challenge="unused",
+            redirect_uri=AnyUrl("http://localhost:3000/callback"),
+            redirect_uri_provided_explicitly=True,
+        ),
+    )
+    assert signed.refresh_token is not None
+
+    unchanged = provider_with(SIGNING_KEY)
+    assert await unchanged.load_access_token(signed.access_token) is not None
+
+    rotated = provider_with("rotated_signing_key_test_0123456789abcdef")
+    assert await rotated.load_access_token(signed.access_token) is None
+    stored = await rotated.load_refresh_token(client, signed.refresh_token)
+    assert stored is not None  # the state itself is still readable
+    with pytest.raises(TokenError):
+        await rotated.exchange_refresh_token(client, stored, stored.scopes)

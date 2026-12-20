@@ -72,7 +72,7 @@ def test_allowed_hosts_default_empty(fake_env: None) -> None:
 def test_allowed_hosts_reject_non_hosts(bad: str) -> None:
     from nz_openbank_mcp.config import McpHttpConfig
 
-    with pytest.raises(ValidationError, match="allowed host"):
+    with pytest.raises(ValidationError, match="NZ_OPENBANK_MCP_ALLOWED_HOSTS"):
         McpHttpConfig(bearer_token=SecretStr(BEARER), allowed_hosts=bad)
 
 

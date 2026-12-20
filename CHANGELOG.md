@@ -19,6 +19,62 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ### Other changes
 
 - `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` rotates the state encryption key without signing anyone out: at startup the server re-encrypts every stored entry that key decrypts with the current key. Each OAuth startup also warns with the number of stored entries that no configured key decrypts.
+- HTTP OAuth mode: connector sessions (Claude, ChatGPT and other connectors
+  signed in with Google) now last 30 days from sign-in by default, plus at
+  most one access-token lifetime (about an hour), instead of one year; then
+  the user signs in with Google again. Refreshing does not extend the limit.
+  The operator can set the length with the new `NZ_OPENBANK_MCP_SESSION_DAYS`
+  (a whole number from 1 to 90; any other value stops the server at startup).
+  It is a fallback, used while Google's token response omits
+  `refresh_expires_in`. A changed value applies only to sessions started
+  afterwards. Sessions started before this release keep their stored
+  one-year expiry until they are ended. To apply the new limit to them,
+  follow "Sign Out Every Connector" in `docs/secrets-operations.md`, or
+  rotate the JWT signing key if it may have leaked; every connector then
+  needs to sign in again.
+- OAuth mode: client registrations made through the public `/register`
+  endpoint now expire 30 days after their last successful sign-in or token
+  refresh, and the hourly cleanup deletes expired ones. Registrations stored
+  by earlier versions are given the same 30 days when the server starts. A
+  connector left unused for longer may need to be removed and added again.
+- OAuth mode: at most 500 unexpired client registrations are kept. Once there
+  are 500, `/register` refuses new clients until older registrations expire;
+  connectors already registered keep working.
+- OAuth mode: Client ID Metadata Documents (CIMD) are turned off, so the
+  server no longer fetches client metadata URLs supplied by unauthenticated
+  callers. Connectors register through `/register` as before.
+- The Caddy example now rate limits the OAuth endpoints by default, with a
+  tighter limit on `/register`. It needs a Caddy built with the
+  caddy-ratelimit module; stock Caddy rejects the file.
+- The startup log warns when `AKAHU_APP_TOKEN` or `AKAHU_USER_TOKEN` is
+  missing and names the one that is not set. The server still starts, so a
+  host can list its tools, and the error from a tool call names the missing
+  variable and says where tokens go for each kind of install.
+- An invalid setting, or an `AKAHU_ENV_FILE` that cannot be used or is not
+  valid UTF-8, now stops both entrypoints with exit status 2 and one line on
+  stderr per problem found (fixing them may reveal the next), instead of a
+  Python traceback. Tokens and secrets are never shown; a rejected path, host
+  or redirect URI entry is quoted so it can be found.
+- Settings errors name the environment variable to fix, for example
+  `NZ_OPENBANK_MCP_BEARER_TOKEN` or `AKAHU_BASE_URL`, instead of an internal
+  field name.
+- Consent prompts refuse a list argument with more than 20 items (name-check
+  `initials`, support-ticket `fields`) before asking, so every item can be
+  read before approving.
+- On 2026-07-28 connections, pending confirmations are held per caller, at
+  most 16 each. The caller is the signed-in Google account in OAuth mode;
+  everyone holding the bearer token is one caller in bearer mode; one caller
+  on stdio. One caller asking repeatedly no longer evicts another caller's
+  pending confirmation, and a confirmation issued to one caller cannot be
+  answered by another.
+- `txn_get_transactions` matches `category` ignoring case. The category name
+  must still match in full.
+- Tool descriptions name the tools as hosts expose them (for example
+  `txn_get_transactions`). They also say what `txn_get_transactions` returns
+  without dates: all available history, in an order Akahu does not document.
+  They say that a `txn_search_transactions` timestamp `start_date` is an
+  exclusive lower bound, and they state Akahu's refresh rest period and
+  name-check charges, replacing wording that blamed the bank.
 - The minimum `dnspython` is now 2.9.2, which keeps a release with a known
   vulnerability out of plugin, Desktop Extension and `uvx` launches.
 

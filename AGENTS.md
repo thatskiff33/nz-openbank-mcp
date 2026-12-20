@@ -99,14 +99,20 @@ which applies, in order:
 3. The user confirms each call. `describe` builds the prompt from the final
    arguments with `describe_request`, which lists every value sent to Akahu,
    omits empty ones, and quotes each through `shown` (control and invisible
-   characters escaped; over `MAX_SHOWN_CHARS` is refused, never cut).
+   characters escaped; over `MAX_SHOWN_CHARS` is refused, never cut). A
+   list over `MAX_SHOWN_ITEMS` is refused too; call `check_list_length` in
+   `prepare` so the call fails before the prompt.
    On protocol 2025-11-25 and earlier this is a server-initiated
    `ctx.elicit()`. On 2026-07-28 the tool returns an `InputRequiredResult`
    with a single-use nonce in `request_state` and runs when the client
    retries with an accept and that nonce. The nonce is bound to the prompt
-   text; a retry that renders different text is asked again. Mid-call value
-   prompts (`elicit_value`) do not work on 2026-07-28; take values as
-   arguments. Decline or cancel raises `ElicitationDeclinedError`.
+   text and to the caller; a retry that renders different text is asked
+   again. The caller is the signed-in Google account in OAuth mode; everyone
+   holding the bearer token is one caller in bearer mode; one caller on
+   stdio. Each caller holds at most `_PENDING_PER_CALLER` pending nonces,
+   evicting its own oldest first. Mid-call value prompts (`elicit_value`)
+   do not work on 2026-07-28; take values as arguments. Decline or cancel
+   raises `ElicitationDeclinedError`.
 4. `automatable=True` plus `AKAHU_AUTOMATION_BYPASS=true` skips step 3 and
    logs at INFO. Config validation rejects the bypass while read-only is on.
 
@@ -166,8 +172,10 @@ The HTTP entrypoint adds two settings classes, read only by `http_main`:
   issued tokens), `NZ_OPENBANK_MCP_STATE_DIR` (durable client and token
   storage), `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY` (required; encrypts that
   storage), `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` (for rotation:
-  startup re-encrypts every entry it decrypts with the current key) and `NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS`
-  (replaces the default redirect URI list).
+  startup re-encrypts every entry it decrypts with the current key),
+  `NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS` (replaces the default redirect URI
+  list), and `NZ_OPENBANK_MCP_SESSION_DAYS` (connector session length, 1 to
+  90 days, default 30; used while Google omits `refresh_expires_in`).
 
 `.env.example` lists every setting; `docs/public-https-streamable-http.md`
 covers deployment.

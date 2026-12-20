@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import hmac
 import json
+import logging
 import os
 import stat
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, SupportsFloat, cast, override
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from fastmcp.server.auth import AccessToken as FastMCPAccessToken
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.auth.jwt_issuer import derive_jwt_key
+from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient
 from fastmcp.server.auth.providers.google import GoogleProvider
 from key_value.aio.protocols import AsyncKeyValue
 from key_value.aio.stores.filetree import (
@@ -28,15 +32,32 @@ from key_value.aio.stores.filetree import (
 )
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 from mcp.server.auth.provider import AccessToken as McpAccessToken
-from mcp.server.auth.provider import AuthorizationCode, TokenError
+from mcp.server.auth.provider import (
+    AuthorizationCode,
+    RefreshToken,
+    RegistrationError,
+    TokenError,
+)
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import SecretStr
 from starlette.routing import Route
 
+from nz_openbank_mcp.config import DEFAULT_SESSION_DAYS
+
+logger = logging.getLogger(__name__)
+
 GOOGLE_OAUTH_SCOPES = ["openid", "email", "profile"]
+SECONDS_PER_DAY = 24 * 60 * 60
 # Unchanged from when the signing key encrypted the state directory, so that key
 # still works as a previous key while migrating to a separate one.
 STATE_STORAGE_SALT = "nz-openbank-mcp-oauth-storage"
+
+# FastMCP's OAuth proxy keeps dynamic client registrations in this collection
+# with no expiry of its own.
+CLIENT_REGISTRATION_COLLECTION = "mcp-oauth-proxy-clients"
+CLIENT_REGISTRATION_TTL_SECONDS = 30 * 24 * 60 * 60
+# `/register` refuses new clients while this many unexpired registrations are stored.
+MAX_CLIENT_REGISTRATIONS = 500
 
 
 class StaticBearerAuthProvider(AuthProvider):
@@ -76,18 +97,67 @@ class DurableOAuthStorage(FernetEncryptionWrapper):
 
     The file store drops an expired entry only when that key is read again, so
     write-once entries (codes, transactions, rotated tokens) need a sweep.
+
+    `/register` is unauthenticated and FastMCP stores each registration with no
+    expiry, so registrations get `CLIENT_REGISTRATION_TTL_SECONDS` here and
+    abandoned ones are culled. The provider renews a registration after each
+    successful sign-in or token refresh.
     """
 
-    def __init__(self, files: FileTreeStore, directory: Path, fernets: Sequence[Fernet]) -> None:
+    def __init__(
+        self, files: FileTreeStore, directory: Path, fernets: Sequence[Fernet], registrations: Path
+    ) -> None:
         super().__init__(
             key_value=files, fernet=MultiFernet(fernets), raise_on_decryption_error=False
         )
         self._files = files
         self._directory = directory
         self._fernets = list(fernets)
+        self._registrations = registrations
+
+    @override
+    async def put(
+        self,
+        key: str,
+        value: Mapping[str, Any],
+        *,
+        collection: str | None = None,
+        ttl: SupportsFloat | None = None,
+    ) -> None:
+        await super().put(
+            key=key, value=value, collection=collection, ttl=_registration_ttl(collection, ttl)
+        )
+
+    @override
+    async def put_many(
+        self,
+        keys: Sequence[str],
+        values: Sequence[Mapping[str, Any]],
+        *,
+        collection: str | None = None,
+        ttl: SupportsFloat | None = None,
+    ) -> None:
+        await super().put_many(
+            keys=keys, values=values, collection=collection, ttl=_registration_ttl(collection, ttl)
+        )
 
     async def cull(self) -> None:
         await self._files.cull()
+
+    async def live_registration_count(self) -> int:
+        """Number of stored client registrations that have not expired."""
+        return await asyncio.to_thread(_count_live_entries, self._registrations)
+
+    async def expire_legacy_registrations(self) -> int:
+        """Give each stored registration that has no expiry the registration TTL.
+
+        Registrations stored before the TTL existed never expire otherwise.
+        Only the plain expiry field is rewritten; the encrypted value is kept.
+        Returns the number of registrations changed.
+        """
+        return await asyncio.to_thread(
+            _add_missing_expiry, self._registrations, CLIENT_REGISTRATION_TTL_SECONDS
+        )
 
     def rotate_entries(self) -> StateRotation:
         """Re-encrypt every stored entry under the newest key.
@@ -135,6 +205,51 @@ class DurableOAuthStorage(FernetEncryptionWrapper):
         for directory in sorted(changed):
             _fsync_directory(directory)
         return StateRotation(**counts)
+
+
+def _registration_ttl(collection: str | None, ttl: SupportsFloat | None) -> SupportsFloat | None:
+    if ttl is None and collection == CLIENT_REGISTRATION_COLLECTION:
+        return CLIENT_REGISTRATION_TTL_SECONDS
+    return ttl
+
+
+# What reading or rewriting a stray, corrupt or vanished registration file raises.
+_UNREADABLE = (OSError, ValueError, AttributeError, TypeError)
+
+
+def _count_live_entries(directory: Path) -> int:
+    now = datetime.now(UTC)
+    live = 0
+    for path in directory.glob("*.json"):
+        try:
+            expires_at = json.loads(path.read_text(encoding="utf-8")).get("expires_at")
+            if expires_at is None or datetime.fromisoformat(expires_at) > now:
+                live += 1
+        except FileNotFoundError:
+            continue  # culled after the listing
+        except _UNREADABLE:
+            # Counted, so a stray or corrupt file cannot fail every registration.
+            live += 1
+    return live
+
+
+def _add_missing_expiry(directory: Path, ttl_seconds: float) -> int:
+    expires_at = (datetime.now(UTC) + timedelta(seconds=ttl_seconds)).isoformat()
+    changed = 0
+    for path in directory.glob("*.json"):
+        try:
+            if path.is_symlink():
+                continue
+            entry = json.loads(path.read_text(encoding="utf-8"))
+            if entry.get("expires_at") is not None:
+                continue
+            entry["expires_at"] = expires_at
+            _replace_file(path, json.dumps(entry))
+        except _UNREADABLE:
+            logger.warning("Left OAuth client registration file %s unchanged", path.name)
+            continue
+        changed += 1
+    return changed
 
 
 def _entry_files(root: Path) -> list[Path]:
@@ -192,10 +307,11 @@ def durable_client_storage(state_dir: Path, keys: Sequence[str]) -> DurableOAuth
     try:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory.chmod(0o700)
+        collections = FileTreeV1CollectionSanitizationStrategy(directory)
         store = FileTreeStore(
             data_directory=directory,
             key_sanitization_strategy=FileTreeV1KeySanitizationStrategy(directory),
-            collection_sanitization_strategy=FileTreeV1CollectionSanitizationStrategy(directory),
+            collection_sanitization_strategy=collections,
         )
     except OSError as exc:
         raise ValueError(
@@ -205,7 +321,8 @@ def durable_client_storage(state_dir: Path, keys: Sequence[str]) -> DurableOAuth
         Fernet(key=derive_jwt_key(low_entropy_material=key, salt=STATE_STORAGE_SALT))
         for key in keys
     ]
-    return DurableOAuthStorage(store, directory, fernets)
+    registrations = directory / collections.sanitize(value=CLIENT_REGISTRATION_COLLECTION)
+    return DurableOAuthStorage(store, directory, fernets, registrations)
 
 
 class AllowlistedGoogleOAuthProvider(GoogleProvider):
@@ -215,6 +332,14 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
     Google's hosted-domain (hd) claim, so a consumer account registered on an
     address at an allowed domain is refused. The consent screen stays on: the
     redirect allowlist admits any Claude or ChatGPT account, not just the owner's.
+
+    Client ID Metadata Documents (CIMD) are off: they would let an
+    unauthenticated caller make the server fetch a URL of their choosing, and
+    clients use dynamic registration when the metadata does not advertise CIMD.
+
+    With durable storage, `/register` refuses new clients while
+    `MAX_CLIENT_REGISTRATIONS` unexpired registrations are stored. Clients
+    already registered keep working.
     """
 
     def __init__(  # noqa: PLR0913 - keyword-only settings passed straight through
@@ -228,9 +353,11 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
         jwt_signing_key: str,
         allowed_redirect_uris: list[str],
         client_storage: AsyncKeyValue,
+        session_days: int = DEFAULT_SESSION_DAYS,
     ) -> None:
         self._allowed_users = frozenset(_normalise_email(value) for value in allowed_users)
         self._allowed_domains = frozenset(_normalise_domain(value) for value in allowed_domains)
+        self._registration_lock = asyncio.Lock()
         super().__init__(
             client_id=client_id,
             client_secret=client_secret,
@@ -243,7 +370,51 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
             client_storage=client_storage,
             jwt_signing_key=jwt_signing_key,
             require_authorization_consent=True,
+            enable_cimd=False,
+            # FastMCP uses this as the session lifetime only while Google's token
+            # response omits `refresh_expires_in`; a value there replaces it. The
+            # deadline is set at sign-in and refreshes keep it.
+            fallback_refresh_token_expiry_seconds=session_days * SECONDS_PER_DAY,
         )
+
+    @override
+    async def register_client(self, client_info: OAuthClientInformationFull) -> None:
+        """Register a client unless the registration limit is reached.
+
+        The lock makes the count and the write one step, so concurrent
+        registrations cannot overshoot the limit.
+        """
+        storage = self._client_storage
+        if not isinstance(storage, DurableOAuthStorage):
+            await super().register_client(client_info)
+            return
+        async with self._registration_lock:
+            stored = await storage.live_registration_count()
+            if stored >= MAX_CLIENT_REGISTRATIONS:
+                logger.warning(
+                    "Refused an OAuth client registration: %d unexpired registrations "
+                    "stored, limit %d. Registrations expire %d days after their last "
+                    "sign-in or token refresh; deleting oauth-proxy/ in the state "
+                    "directory clears them sooner and signs every connector out.",
+                    stored,
+                    MAX_CLIENT_REGISTRATIONS,
+                    CLIENT_REGISTRATION_TTL_SECONDS // 86400,
+                )
+                raise RegistrationError(
+                    "invalid_client_metadata",
+                    "This server has too many client registrations. Try again later.",
+                )
+            await super().register_client(client_info)
+
+    async def _renew_registration(self, client: OAuthClientInformationFull) -> None:
+        """Restart a registration's expiry after a successful token exchange.
+
+        Connectors refresh with their registered client ID and do not all
+        register again on `invalid_client`, so a registration in use must not
+        expire.
+        """
+        if isinstance(client, ProxyDCRClient) and client.client_id != self._upstream_client_id:
+            await self._client_store.put(key=client.client_id, value=client)
 
     async def load_access_token(self, token: str) -> FastMCPAccessToken | None:
         """Return FastMCP-issued access only for an allowlisted Google email."""
@@ -272,6 +443,19 @@ class AllowlistedGoogleOAuthProvider(GoogleProvider):
         oauth_token = await super().exchange_authorization_code(client, authorization_code)
         if await self.load_access_token(oauth_token.access_token) is None:
             raise TokenError("invalid_grant", "Google account is not allowed")
+        await self._renew_registration(client)
+        return oauth_token
+
+    @override
+    async def exchange_refresh_token(
+        self,
+        client: OAuthClientInformationFull,
+        refresh_token: RefreshToken,
+        scopes: list[str],
+    ) -> OAuthToken:
+        """Refresh tokens, then restart the client registration's expiry."""
+        oauth_token = await super().exchange_refresh_token(client, refresh_token, scopes)
+        await self._renew_registration(client)
         return oauth_token
 
     async def _refuse_unless_allowed(self, authorization_code: AuthorizationCode) -> None:

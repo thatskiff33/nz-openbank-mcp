@@ -30,6 +30,8 @@ OAUTH_ENV_VARS = (
     "OPENBANK_MCP_STATE_DIR",
     "NZ_OPENBANK_MCP_ALLOWED_REDIRECT_URIS",
     "OPENBANK_MCP_ALLOWED_REDIRECT_URIS",
+    "NZ_OPENBANK_MCP_SESSION_DAYS",
+    "OPENBANK_MCP_SESSION_DAYS",
 )
 SIGNING_KEY = "jwt_signing_key_test_0123456789abcdef"
 STATE_KEY = "state_encryption_key_test_0123456789abcdef"
@@ -214,7 +216,7 @@ def test_http_config_requires_bearer_token(monkeypatch: pytest.MonkeyPatch, fake
     monkeypatch.delenv("NZ_OPENBANK_MCP_BEARER_TOKEN", raising=False)
     monkeypatch.delenv("OPENBANK_MCP_BEARER_TOKEN", raising=False)
 
-    with pytest.raises(ValidationError, match="bearer token"):
+    with pytest.raises(ValidationError, match="NZ_OPENBANK_MCP_BEARER_TOKEN is required"):
         McpHttpConfig()
 
 
@@ -224,7 +226,7 @@ def test_http_config_rejects_relative_path(monkeypatch: pytest.MonkeyPatch, fake
     monkeypatch.setenv("NZ_OPENBANK_MCP_BEARER_TOKEN", BEARER)
     monkeypatch.setenv("NZ_OPENBANK_MCP_HTTP_PATH", "mcp")
 
-    with pytest.raises(ValidationError, match="http path"):
+    with pytest.raises(ValidationError, match="NZ_OPENBANK_MCP_HTTP_PATH"):
         McpHttpConfig()
 
 
@@ -275,18 +277,17 @@ def test_oauth_config_loads_akahu_prefixed_aliases(
 
 
 @pytest.mark.parametrize(
-    ("missing_key", "message"),
+    "missing_key",
     [
-        ("NZ_OPENBANK_MCP_GOOGLE_CLIENT_ID", "client id"),
-        ("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", "client secret"),
-        ("NZ_OPENBANK_MCP_PUBLIC_BASE_URL", "public base url"),
+        "NZ_OPENBANK_MCP_GOOGLE_CLIENT_ID",
+        "NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET",
+        "NZ_OPENBANK_MCP_PUBLIC_BASE_URL",
     ],
 )
 def test_oauth_config_requires_core_fields(
     monkeypatch: pytest.MonkeyPatch,
     clean_oauth_env: None,
     missing_key: str,
-    message: str,
 ) -> None:
     from nz_openbank_mcp.config import McpOAuthConfig
 
@@ -300,7 +301,7 @@ def test_oauth_config_requires_core_fields(
     for key, value in values.items():
         monkeypatch.setenv(key, value)
 
-    with pytest.raises(ValidationError, match=message):
+    with pytest.raises(ValidationError, match=f"{missing_key} is required"):
         McpOAuthConfig()
 
 
@@ -313,7 +314,9 @@ def test_oauth_config_requires_allowlist(
     monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", "google-secret")
     monkeypatch.setenv("NZ_OPENBANK_MCP_PUBLIC_BASE_URL", "https://mcp.example.com/openbank-mcp")
 
-    with pytest.raises(ValidationError, match="allowlist"):
+    with pytest.raises(
+        ValidationError, match="NZ_OPENBANK_MCP_ALLOWED_USERS or NZ_OPENBANK_MCP_ALLOWED_DOMAINS"
+    ):
         McpOAuthConfig()
 
 
@@ -422,3 +425,49 @@ def test_oauth_config_accepts_public_base_url_ports_in_range(
     monkeypatch.setenv("NZ_OPENBANK_MCP_ALLOWED_USERS", "owner@example.com")
 
     assert McpOAuthConfig().public_base_url == f"https://mcp.example.com:{port}/mcp"
+
+
+def _set_core_oauth_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_ID", "google-client")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_GOOGLE_CLIENT_SECRET", "google-secret")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_PUBLIC_BASE_URL", "https://mcp.example.com/openbank-mcp")
+    monkeypatch.setenv("NZ_OPENBANK_MCP_ALLOWED_USERS", "owner@example.com")
+
+
+def test_session_days_defaults_to_30(
+    monkeypatch: pytest.MonkeyPatch, clean_oauth_env: None
+) -> None:
+    from nz_openbank_mcp.config import McpOAuthConfig
+
+    _set_core_oauth_env(monkeypatch)
+
+    assert McpOAuthConfig().session_days == 30
+
+
+@pytest.mark.parametrize(("raw", "days"), [("1", 1), (" 90 ", 90), ("45", 45)])
+def test_session_days_accepts_whole_days_from_1_to_90(
+    monkeypatch: pytest.MonkeyPatch, clean_oauth_env: None, raw: str, days: int
+) -> None:
+    from nz_openbank_mcp.config import McpOAuthConfig
+
+    _set_core_oauth_env(monkeypatch)
+    monkeypatch.setenv("NZ_OPENBANK_MCP_SESSION_DAYS", raw)
+
+    assert McpOAuthConfig().session_days == days
+
+
+@pytest.mark.parametrize(
+    "raw", ["0", "91", "-1", "1.5", "30d", "", "\u0663\u0660", "100", "9" * 5000]
+)
+def test_session_days_outside_1_to_90_fails_at_startup(
+    monkeypatch: pytest.MonkeyPatch, clean_oauth_env: None, raw: str
+) -> None:
+    from nz_openbank_mcp.config import McpOAuthConfig
+
+    _set_core_oauth_env(monkeypatch)
+    monkeypatch.setenv("NZ_OPENBANK_MCP_SESSION_DAYS", raw)
+
+    with pytest.raises(
+        ValidationError, match="NZ_OPENBANK_MCP_SESSION_DAYS must be a whole number from 1 to 90"
+    ):
+        McpOAuthConfig()
