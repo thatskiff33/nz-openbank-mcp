@@ -88,12 +88,20 @@ OAuth mode refuses to start without these:
   that directory via `StateDirectory=`; the server keeps its `oauth-proxy/`
   subdirectory at mode 0700 and deletes expired entries hourly.
 
-Connector sessions last 30 days from the Google sign-in; after that the
-connector asks the user to sign in with Google again. The limit is absolute:
-each refresh issues a new refresh token with the same deadline, so regular
-use does not extend it. Removing an account from the allowlist blocks it on
-its next request. To end every session at once, for example after a stolen
-token, rotate the signing key and remove the old state as described in
+Connector sessions last 30 days from the Google sign-in, plus at most one
+access-token lifetime (about an hour); after that the connector asks the user
+to sign in with Google again. Each refresh issues a new refresh token with the
+same deadline, so regular use does not extend it. The extra hour comes from
+the last access token, which FastMCP can renew from Google without checking
+the deadline. The 30 days applies while Google's token response omits
+`refresh_expires_in`; if Google sends one, FastMCP uses it instead.
+
+Sessions started before this release keep the one-year expiry stored with
+them until the signing key is rotated. Removing an account from the allowlist
+and restarting the service blocks it on its next request, because the server
+reads the allowlist at startup. To end every session at once, for example
+after a stolen token or to apply the 30-day limit to older sessions, rotate
+the signing key and remove the old state as described in
 [secrets-operations.md](secrets-operations.md#rotate-oauth-jwt-signing-key).
 
 Allowlist semantics:

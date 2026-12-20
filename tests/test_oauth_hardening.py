@@ -523,7 +523,7 @@ async def test_connector_session_ends_30_days_after_sign_in(
     from unittest.mock import AsyncMock
 
     from fastmcp.server.auth.oauth_proxy.models import ClientCode
-    from mcp.server.auth.provider import AuthorizationCode
+    from mcp.server.auth.provider import AuthorizationCode, TokenError
     from mcp.shared.auth import OAuthClientInformationFull
     from pydantic import AnyUrl
 
@@ -595,3 +595,23 @@ async def test_connector_session_ends_30_days_after_sign_in(
     assert refreshed.refresh_token is not None
     assert refreshed.refresh_token != signed.refresh_token
     assert expiry(refreshed.refresh_token) == signed_in + 30 * day
+
+    # One second before the deadline a refresh still works. At the deadline itself
+    # FastMCP gives the new token at least one second, so the last refresh is
+    # checked just before it.
+    monkeypatch.setattr(time, "time", lambda: float(signed_in + 30 * day - 1))
+    stored = await provider.load_refresh_token(client, refreshed.refresh_token)
+    assert stored is not None
+    last = await provider.exchange_refresh_token(client, stored, stored.scopes)
+    assert last.refresh_token is not None
+    assert expiry(last.refresh_token) == signed_in + 30 * day
+
+    # One second after the deadline the stored token carries the sign-in deadline
+    # and FastMCP refuses to refresh it.
+    monkeypatch.setattr(time, "time", lambda: float(signed_in + 30 * day + 1))
+    stored = await provider.load_refresh_token(client, last.refresh_token)
+    assert stored is not None
+    assert stored.expires_at is not None
+    assert stored.expires_at <= signed_in + 30 * day
+    with pytest.raises(TokenError):
+        await provider.exchange_refresh_token(client, stored, stored.scopes)

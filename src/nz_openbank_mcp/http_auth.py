@@ -27,8 +27,9 @@ from pydantic import SecretStr
 from starlette.routing import Route
 
 GOOGLE_OAUTH_SCOPES = ["openid", "email", "profile"]
-# Google sends no `refresh_expires_in`, so FastMCP uses this as the lifetime of
-# each connector session. The deadline is set at sign-in and refreshes keep it.
+# FastMCP uses this as the lifetime of a connector session only while Google's
+# token response omits `refresh_expires_in`; a value there replaces it. The
+# deadline is set at sign-in and refreshes keep it.
 SESSION_LIFETIME_SECONDS = 30 * 24 * 60 * 60
 
 
