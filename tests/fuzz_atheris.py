@@ -107,7 +107,7 @@ def _describe_request(fdp: atheris.FuzzedDataProvider) -> None:
 
 
 def _config(fdp: atheris.FuzzedDataProvider) -> None:
-    which = fdp.ConsumeIntInRange(0, 3)
+    which = fdp.ConsumeIntInRange(0, 4)
     if which == 0:
         props.check_base_url(_url(fdp))
     elif which == 1:
@@ -115,6 +115,8 @@ def _config(fdp: atheris.FuzzedDataProvider) -> None:
     elif which == 2:
         path = "/" + _setting(fdp, 8) if fdp.ConsumeBool() else _setting(fdp, 8)
         props.check_http_settings(_setting(fdp), path)
+    elif which == 3:
+        props.check_session_days(_setting(fdp, 6))
     else:
         props.check_oauth_settings(_url(fdp), _setting(fdp), _setting(fdp), _url(fdp))
 

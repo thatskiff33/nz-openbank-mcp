@@ -198,6 +198,13 @@ def test_http_settings_invariants(hosts: str, path: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "days", ["1", "30", " 90 ", "090", "0", "91", "-1", "1.5", "", "\uff13\uff10", "9" * 5000]
+)
+def test_session_days_invariants(days: str) -> None:
+    props.check_session_days(days)
+
+
+@pytest.mark.parametrize(
     ("base", "users", "domains", "redirects"),
     [
         ("https://mcp.example.com", "a@b.c", "", "http://localhost:*"),
@@ -237,6 +244,7 @@ def test_seeded_random_inputs_hold_every_invariant() -> None:
         setting = text.encode("utf-8", "replace").decode("utf-8")
         props.check_base_url(rng.choice(prefixes) + setting)
         props.check_http_settings(setting, "/" + setting)
+        props.check_session_days(rng.choice(["", "1", "45", " 9"]) + setting[:3])
         props.check_oauth_settings(
             rng.choice(prefixes) + setting, setting, setting, rng.choice(prefixes) + setting
         )

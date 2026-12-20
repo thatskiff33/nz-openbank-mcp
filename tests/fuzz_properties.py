@@ -27,6 +27,8 @@ from nz_openbank_mcp import config, formatting, safety
 
 _DATE_ONLY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 _GROUPED_AMOUNT = re.compile(r"[0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2}", re.ASCII)
+_PLAIN_NUMBER = re.compile(r"[1-9][0-9]{0,5}", re.ASCII)
+_DIGITS = re.compile(r"[0-9]+", re.ASCII)
 _HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _UNESCAPES = {'"': '"', "\\": "\\", "n": "\n", "r": "\r", "t": "\t"}
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -252,19 +254,45 @@ def _port_of(entry: str) -> int | None:
     return int(after_host.rsplit(":", 1)[1])
 
 
+def _oauth_config(**overrides: str) -> config.McpOAuthConfig:
+    values = {
+        "google_client_id": "client-id",
+        "google_client_secret": "client-secret",
+        "public_base_url": "https://mcp.example.com",
+        "allowed_users": "user@example.com",
+        "jwt_signing_key": SIGNING_KEY,
+        "state_dir": STATE_DIR,
+    } | overrides
+    return config.McpOAuthConfig(**values)  # type: ignore[arg-type]
+
+
+def check_session_days(value: str) -> None:
+    """A plain whole number of days from 1 to 90 is accepted; nothing else is.
+
+    Zero-padded numbers may go either way.
+    """
+    text = value.strip()
+    plain = _PLAIN_NUMBER.fullmatch(text) is not None
+    in_range = plain and config.MIN_SESSION_DAYS <= int(text) <= config.MAX_SESSION_DAYS
+    try:
+        cfg = _oauth_config(session_days=value)
+    except ValidationError:
+        assert not in_range, f"{value!r} refused"
+        return
+    assert _DIGITS.fullmatch(text), f"{value!r} accepted"
+    assert config.MIN_SESSION_DAYS <= cfg.session_days <= config.MAX_SESSION_DAYS, value
+    assert cfg.session_days == int(text), value
+
+
 def check_oauth_settings(
     public_base_url: str, allowed_users: str, allowed_domains: str, redirect_uris: str
 ) -> None:
     """Accepted OAuth settings are an https base URL, real allowlists and safe redirects."""
     try:
-        cfg = config.McpOAuthConfig(
-            google_client_id="client-id",
-            google_client_secret="client-secret",
+        cfg = _oauth_config(
             public_base_url=public_base_url,
             allowed_users=allowed_users,
             allowed_domains=allowed_domains,
-            jwt_signing_key=SIGNING_KEY,
-            state_dir=STATE_DIR,
             allowed_redirect_uris=redirect_uris,
         )
     except ValidationError:
