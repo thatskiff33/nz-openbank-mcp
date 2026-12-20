@@ -270,12 +270,16 @@ the restart until it is updated.
 
    ```bash
    OLD_TOKEN=$(sudo sed -n 's/^NZ_OPENBANK_MCP_BEARER_TOKEN=//p' /etc/nz-openbank-mcp/nz-openbank-http.env)
-   [ "${#OLD_TOKEN}" -ge 32 ] && echo captured || echo "not captured: stop and check the env file"
+   case $OLD_TOKEN in
+     *[!!-~]*|*[\"\']*) echo "not captured: stop and check the env file" ;;
+     *) [ "${#OLD_TOKEN}" -ge 32 ] && echo captured || echo "not captured: stop and check the env file" ;;
+   esac
    ```
 
-   This works only if the value is unquoted and set under
-   `NZ_OPENBANK_MCP_BEARER_TOKEN`. If it prints `not captured`, the check in
-   step 7 would pass for the wrong reason.
+   This works only if the value is set once, unquoted, under
+   `NZ_OPENBANK_MCP_BEARER_TOKEN`, with no spaces or Windows line endings. If
+   it prints `not captured`, the check in step 7 would pass for the wrong
+   reason.
 
 3. Replace only `NZ_OPENBANK_MCP_BEARER_TOKEN` with `sudoedit
    /etc/nz-openbank-mcp/nz-openbank-http.env`. Remove any
@@ -296,7 +300,10 @@ the restart until it is updated.
 
    ```bash
    NEW_TOKEN=$(sudo sed -n 's/^NZ_OPENBANK_MCP_BEARER_TOKEN=//p' /etc/nz-openbank-mcp/nz-openbank-http.env)
-   [ "${#NEW_TOKEN}" -ge 32 ] && echo captured || echo "not captured: stop and check the env file"
+   case $NEW_TOKEN in
+     *[!!-~]*|*[\"\']*) echo "not captured: stop and check the env file" ;;
+     *) [ "${#NEW_TOKEN}" -ge 32 ] && echo captured || echo "not captured: stop and check the env file" ;;
+   esac
    for TOKEN in "$OLD_TOKEN" "$NEW_TOKEN"; do
      curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8091/mcp \
        -H "Authorization: Bearer $TOKEN" \
