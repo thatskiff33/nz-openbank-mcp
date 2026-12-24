@@ -98,9 +98,15 @@ comes from a reverse proxy in front of a public URL such as
   client renders it and returns the answer. A buggy or malicious client that
   hides the prompt or auto-accepts defeats the second safety layer. Read-only
   mode is the only control that does not depend on the client.
-- **Prompt injection still steers reads.** Injected text in transaction data
-  can influence which read tools the model calls and what it says about the
-  results.
+- **Prompt injection still steers reads.** Whoever sends a payment can write
+  part of its description. That text can influence which read tools the model
+  calls and what it says about the results: it can leave a payment out of a
+  total, or pass off a false label as fact.
+- **Other connectors in the same chat are out of reach.** When email, web or
+  file connectors are on beside this server, injected bank text can try to use
+  them, for example to send data out. This server cannot see or restrict them.
+  Ask about bank data in a chat with other connectors off, and do not follow a
+  link or a sign-in request that comes from a transaction.
 - **Host compromise is out of scope.** An attacker with access to the process
   environment, env files, memory, or the state directory plus its encryption key
   (including backups) can read every secret listed above.
