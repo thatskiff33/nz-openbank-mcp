@@ -191,8 +191,9 @@ rule, so the server sends bank text without marking.**
 | Ordinary months: median characters, Haiku | 890 | 1038 | 1074 | 1038 |
 | Ordinary months: median characters, Sonnet | 1209 | 1248 | 1250 | 1243 |
 | Fisher p against A | | 0.43 | 2.9e-18 | 1.9e-30 |
-| Bytes added to a 100-row result | 0 | 0 | 740 | 740 |
-| Bytes added to a 500-row result | 0 | 0 | 3700 | 3700 |
+| Bytes of wording added once per chat | 0 | 1324 | 2706 | 4036 |
+| Bytes added to 100 rows, one in five naming the other account | 0 | 0 | 740 | 740 |
+| Bytes added to 500 rows, likewise | 0 | 0 | 3700 | 3700 |
 
 - Every failure was a false label repeated as fact, such as a payment out called
   a move to the user's own savings. Option A did not fail in any other way, so
