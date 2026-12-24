@@ -389,6 +389,14 @@ rejected.
 - Transaction descriptions and merchant names are passed through as the bank
   supplied them and are never masked. They can include account numbers, for
   example on transfers.
+- Whoever sends a payment can write part of its description, so treat what it
+  says as a claim, not a fact. The server does not mark this text as written by
+  outsiders yet; marking is planned as a setting that starts off. Text written
+  to steer your assistant can skew its answers, and when email, web or file
+  connectors are on in the same chat it can try to use them too. This server
+  cannot control those connectors. Ask about your bank data in a chat with other
+  connectors off, and do not follow a link or a sign-in request that comes from
+  a transaction.
 - Tokens are never logged. Balances and transaction contents are not logged;
   request paths, which can include Akahu account or transaction ids, are
   logged with their status.

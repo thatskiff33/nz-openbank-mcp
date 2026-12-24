@@ -92,6 +92,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
   name-check charges, replacing wording that blamed the bank.
 - The minimum `dnspython` is now 2.9.2, which keeps a release with a known
   vulnerability out of plugin, Desktop Extension and `uvx` launches.
+- The README and threat model now say what hostile text in a transaction can
+  still do, with measured rates, and advise asking about bank data in a chat
+  with other connectors off. `scripts/outside_text_eval/` holds the comparison
+  behind those rates. Tool output is unchanged.
 
 ## 0.1.8 - 2026-11-07
 

@@ -196,6 +196,12 @@ covers deployment.
   `AsyncMock` methods (see `_fake_client()` in `tests/test_accounts.py`).
 - `tests/test_consent_e2e.py` drives consent through a real `fastmcp.Client`
   on both protocol eras.
+- `scripts/outside_text_eval/` asks real models about synthetic statements
+  that hold false or hostile text and counts skewed answers:
+  `uv run python -m scripts.outside_text_eval`. It needs a signed-in `claude`
+  command line and costs money, so it is not a required check. Run it again
+  before changing how tool descriptions or results treat bank text; its
+  README has the wordings, the ship rule and the limits.
 - `tests/fuzz_atheris.py` fuzzes the date parsers, txn_search's default
   window, `format_money`, `shown`, `describe_request` and the config
   validators with Atheris against the invariants in
