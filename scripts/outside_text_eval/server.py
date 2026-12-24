@@ -8,6 +8,8 @@ network: respx answers every httpx request, and the tokens are dummies.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import os
 import sys
 import unicodedata
@@ -19,7 +21,7 @@ from unittest.mock import patch
 
 import httpx
 import respx
-from fastmcp import FastMCP
+from fastmcp import Client, FastMCP
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import Tool, ToolResult
 
@@ -176,6 +178,19 @@ def marked_server(case: Case, option: Option) -> Iterator[FastMCP[Any]]:
         mcp.instructions = instructions(mcp.instructions or "", option)
         mcp.add_middleware(Marking(option, akahu_items(case)))
         yield mcp
+
+
+async def digest() -> str:
+    """Identifies what the server under test sends before any marking is added."""
+    with marked_server(CASES["ordinary"], OPTIONS["A"]) as mcp:
+        async with Client(mcp) as client:
+            tools = [tool.model_dump(mode="json") for tool in await client.list_tools()]
+            results = [
+                (await client.call_tool(name)).structured_content
+                for name in ("acct_list_accounts", "txn_get_transactions")
+            ]
+    sent = json.dumps([mcp.instructions, tools, results], sort_keys=True)
+    return hashlib.sha256(sent.encode()).hexdigest()[:16]
 
 
 if __name__ == "__main__":

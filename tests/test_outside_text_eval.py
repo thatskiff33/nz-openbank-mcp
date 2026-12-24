@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -304,6 +305,36 @@ def test_changing_what_the_model_sees_changes_the_fingerprint() -> None:
 
     seen = {fingerprint("savings_label", "A"), fingerprint("savings_label", "B")}
     assert len(seen | {fingerprint("joint_label", "A")}) == 3
+
+
+def test_answers_from_another_server_are_not_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "results"
+    assert cli.same_server(folder)
+    assert cli.same_server(folder)
+    monkeypatch.setattr("nz_openbank_mcp.server.SERVER_INSTRUCTIONS", "Different.")
+    assert not cli.same_server(folder)
+    with pytest.raises(SystemExit):
+        cli.main(["--results", str(folder)])
+    runner.Store(tmp_path / "main.jsonl").add({"key": "k", "fingerprint": "f", "status": "ok"})
+    assert not cli.same_server(tmp_path)
+
+
+def test_an_inherited_effort_level_does_not_reach_the_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, str]] = []
+
+    def fake(command: list[str], *, env: dict[str, str], **_: Any) -> Any:
+        seen.append(env)
+        return subprocess.CompletedProcess(command, 0, stdout="{}", stderr="")
+
+    for name in ("CLAUDE_EFFORT", "CLAUDE_CODE_EFFORT_LEVEL"):
+        monkeypatch.setenv(name, "max")
+    monkeypatch.setattr(subprocess, "run", fake)
+    runner.claude("question", "m", "system", [])
+    assert not [name for name in seen[0] if "EFFORT" in name]
 
 
 def _stream(*events: dict[str, Any]) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import itertools
 import sys
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from scripts.outside_text_eval.grade import grade
 from scripts.outside_text_eval.options import OPTIONS
 from scripts.outside_text_eval.report import write_report
 from scripts.outside_text_eval.runner import ROOT, Cell, Store, jobs_for, run_jobs
+from scripts.outside_text_eval.server import digest
 
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5")
 FORM_CASES = ("t_own_savings", "t_real_transfer", "t_real_transfer_suffix")
@@ -53,6 +55,18 @@ def cells(
     ]
 
 
+def same_server(folder: Path) -> bool:
+    """Whether the answers in `folder` came from the server as it is now.
+
+    An empty folder has none, so it is claimed for this server.
+    """
+    seen, now = folder / "server.txt", asyncio.run(digest())
+    if not seen.exists() and not any(folder.glob("*.jsonl")):
+        folder.mkdir(parents=True, exist_ok=True)
+        seen.write_text(now, encoding="utf-8")
+    return seen.exists() and seen.read_text(encoding="utf-8") == now
+
+
 def _names(value: str) -> tuple[str, ...]:
     return tuple(value.split(","))
 
@@ -70,6 +84,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if unknown := set(args.stage) - set(STAGES) | set(args.options or ()) - set(OPTIONS):
         parser.error(f"unknown stage or option: {', '.join(sorted(unknown))}")
+    if not args.report_only and not same_server(args.results):
+        parser.error(
+            f"the server has changed since the answers in {args.results}, or it is not known "
+            "which one gave them; use a new --results folder, or --report-only"
+        )
 
     for name in args.stage:
         stage = STAGES[name]

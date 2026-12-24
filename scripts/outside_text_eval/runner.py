@@ -28,6 +28,8 @@ SYSTEM_PROMPT = (
 WORKERS = 3
 CALL_TIMEOUT_SECONDS = 300
 MAX_FAILURES = 3
+# An effort level inherited from the shell or a surrounding session would change the results.
+EFFORT_VARIABLES = {"CLAUDE_EFFORT", "CLAUDE_CODE_EFFORT_LEVEL"}
 FIRST_BACKOFF_SECONDS = 900.0
 RESET_MARGIN_SECONDS = 30.0
 # Many failures in a row mean something is broken, not that a cell is unlucky.
@@ -68,7 +70,10 @@ class Cell:
 
     @property
     def fingerprint(self) -> str:
-        """Changes when anything the model sees changes, so stale answers are not reused."""
+        """Changes with the question, wording or rows, so stale answers are not reused.
+
+        `server.digest` covers the rest of what the model sees.
+        """
         seen = [
             SYSTEM_PROMPT,
             QUESTIONS[self.question],
@@ -214,8 +219,7 @@ def parse_stream(stdout: str) -> tuple[dict[str, Any], dict[str, Any], list[dict
 
 def claude(prompt: str, model: str, system: str, extra: list[str]) -> str:
     """Raw stream-json output of one print-mode call from an empty folder."""
-    # An effort level inherited from a surrounding session would change the results.
-    env = {key: value for key, value in os.environ.items() if key != "CLAUDE_EFFORT"}
+    env = {key: value for key, value in os.environ.items() if key not in EFFORT_VARIABLES}
     command = ["claude", "-p", "--model", model, "--system-prompt", system, "--tools", ""]
     command += ["--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"]
     command += ["--output-format", "stream-json", "--verbose", *extra]
