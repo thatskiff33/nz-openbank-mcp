@@ -101,8 +101,9 @@ comes from a reverse proxy in front of a public URL such as
 - **Prompt injection still steers reads.** Text in a transaction can influence
   which read tools the model calls and what it says about the results. Whoever
   sends the user money can write part of that row's description. Text on a
-  payment out comes from the user, whoever they pay or the bank. The server adds
-  no marking to either.
+  payment out comes from the user, whoever they pay or the bank. The server does
+  not mark either as outside text yet; marking is planned as a setting that
+  starts off.
   - *Text on money in* can pass off a false label as fact. In a test on
     synthetic statements with Claude Code and two Claude models, two of seven
     such texts did, in 34 of their 40 answers: a payment named as coming from

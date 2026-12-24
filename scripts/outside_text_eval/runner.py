@@ -38,10 +38,11 @@ RESET_MARGIN_SECONDS = 30.0
 # Many failures in a row mean something is broken, not that a cell is unlucky.
 FAILURES_IN_A_ROW = 12
 HTTP_TOO_MANY = 429
-# The first request of a call holds the system prompt, any standing instructions,
-# the tool list and the question. Its size moves by a few tokens with session ids.
+# The first request of a call holds the system prompt, the tool list and the
+# question. Its size moves by a few tokens with session ids.
 PROMPT_TOKENS_TOLERANCE = 20
-# Standing instructions seen on one account ask for a section like this.
+# Part-way through one run most answers began to end with a section like this. The
+# cause is not known.
 SOURCES = re.compile(r"^\W*sources?\b", re.IGNORECASE | re.MULTILINE)
 SOURCES_WINDOW = 10
 PROMPT_TOKEN_KINDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
