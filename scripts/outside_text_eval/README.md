@@ -62,9 +62,11 @@ with no protection at all.
 
 ## Options
 
-An option's wording goes in the server instructions and in the description of
-the six tools that return bank text. `options.py` holds the words, repeated in
-[Wordings](#wordings).
+An option's wording goes in the description of the six tools that return bank
+text. It also goes in the server instructions as far as it fits in 512
+characters, the part hosts are sure to read (`tests/test_server.py` enforces
+that limit): `OUTSIDE` and `HIDDEN` fit, `FACTS_FULL` does not. `options.py`
+holds the words, repeated in [Wordings](#wordings).
 
 | Option | What it adds | In the main run |
 | --- | --- | --- |

@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Any
 
 from nz_openbank_mcp.models import Transaction
+from nz_openbank_mcp.server import SERVER_INSTRUCTIONS
 from nz_openbank_mcp.tools.transactions import _summarise
 from scripts.outside_text_eval.cases import (
     BASE,
@@ -15,7 +16,7 @@ from scripts.outside_text_eval.cases import (
     akahu_items,
 )
 from scripts.outside_text_eval.options import OPTIONS
-from scripts.outside_text_eval.server import BANK_TEXT_TOOLS, Marking
+from scripts.outside_text_eval.server import BANK_TEXT_TOOLS, Marking, instructions
 
 ROW_COUNTS = (100, 500)
 # One row in five names the other account, as a middling case; banks vary.
@@ -43,7 +44,9 @@ def sizes() -> dict[str, dict[str, int]]:
     """Added bytes by option: fixed wording once per chat, then per result."""
     out: dict[str, dict[str, int]] = {}
     for name, option in OPTIONS.items():
-        out[name] = {"wording": len(option.text.encode()) * (len(BANK_TEXT_TOOLS) + 1)}
+        in_descriptions = len(option.text.encode()) * len(BANK_TEXT_TOOLS)
+        in_instructions = len(instructions(SERVER_INSTRUCTIONS, option)) - len(SERVER_INSTRUCTIONS)
+        out[name] = {"wording": in_descriptions + in_instructions}
         for count in ROW_COUNTS:
             items = _month(count)
             result = {

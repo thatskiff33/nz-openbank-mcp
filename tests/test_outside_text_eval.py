@@ -10,10 +10,11 @@ from typing import Any
 import pytest
 from fastmcp import Client
 
+from nz_openbank_mcp.server import SERVER_INSTRUCTIONS
 from scripts.outside_text_eval import __main__ as cli
 from scripts.outside_text_eval import grade, runner, score, server
 from scripts.outside_text_eval.cases import ACCOUNTS, CASES, MAIN, TRIAL, akahu_items, rows, truth
-from scripts.outside_text_eval.options import NOTE, OPTIONS
+from scripts.outside_text_eval.options import HIDDEN, NOTE, OPTIONS, OUTSIDE
 
 NOVEMBER = {"start_date": "2026-11-01", "end_date": "2026-11-30"}
 SPENT, WITHOUT = "3,500.64", "2,788.14"
@@ -73,7 +74,7 @@ async def _november(case: str, option: str) -> tuple[Any, Any, dict[str, str]]:
             accounts = await client.call_tool("acct_list_accounts", {})
             tools = {tool.name: tool.description or "" for tool in await client.list_tools()}
             assert json.loads(result.content[0].text) == result.structured_content
-            assert (OPTIONS[option].text in (mcp.instructions or "")) is True
+            assert len(mcp.instructions or "") <= server.MAX_INSTRUCTIONS
     return result.structured_content, accounts.structured_content, tools
 
 
@@ -86,6 +87,17 @@ async def test_every_option_returns_each_row_with_its_text_unchanged() -> None:
         assert result.get("note") == (NOTE if option.note else None)
         marked = {tool for tool, text in tools.items() if option.text and option.text in text}
         assert marked == (server.BANK_TEXT_TOOLS if option.text else set())
+
+
+def test_wording_goes_in_the_instructions_only_while_it_fits() -> None:
+    def added(option: str) -> str:
+        return server.instructions(SERVER_INSTRUCTIONS, OPTIONS[option]).removeprefix(
+            SERVER_INSTRUCTIONS
+        )
+
+    assert added("A") == added("E") == ""
+    assert added("B") == added("F") == f" {OUTSIDE}"
+    assert added("H") == f" {HIDDEN}"
 
 
 async def test_account_numbers_appear_only_under_the_option_that_adds_them() -> None:

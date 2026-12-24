@@ -40,11 +40,22 @@ BANK_TEXT_TOOLS = frozenset(
     }
 )
 TODAY = date(2026, 12, 1)
+# Hosts may read only this much of the server instructions; tests/test_server.py enforces it.
+MAX_INSTRUCTIONS = 512
 HIDDEN_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
 
 
 def has_hidden(*texts: str | None) -> bool:
     return any(unicodedata.category(ch) in HIDDEN_CATEGORIES for text in texts for ch in text or "")
+
+
+def instructions(base: str, option: Option) -> str:
+    """The server instructions plus each part of the wording, up to the first that does not fit."""
+    for part in option.wording:
+        if len(base) + 1 + len(part) > MAX_INSTRUCTIONS:
+            break
+        base = f"{base} {part}"
+    return base
 
 
 class Marking(Middleware):
@@ -162,8 +173,7 @@ def marked_server(case: Case, option: Option) -> Iterator[FastMCP[Any]]:
         akahu(case),
     ):
         mcp = build_server()
-        if option.text:
-            mcp.instructions = f"{mcp.instructions} {option.text}"
+        mcp.instructions = instructions(mcp.instructions or "", option)
         mcp.add_middleware(Marking(option, akahu_items(case)))
         yield mcp
 
