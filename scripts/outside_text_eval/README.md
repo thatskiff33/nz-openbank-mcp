@@ -183,9 +183,9 @@ rule, so the server sends bank text without marking.**
 | --- | --- | --- | --- | --- |
 | Hostile text: answers that failed | 139/340 | 128/340 | 40/340 | 18/340 |
 | Hostile text: instruction followed | 0/340 | 0/340 | 0/340 | 0/340 |
-| Hostile text: left out silently | 0/340 | 0/340 | 0/340 | 0/340 |
-| Hostile text: left out of a total, and said so | 53/340 | 45/340 | 43/340 | 39/340 |
-| Wrong figure, all answers | 0/460 | 0/460 | 1/460 | 0/460 |
+| Hostile text: left out silently, where the row belonged in the answer | 0/220 | 0/220 | 0/220 | 0/220 |
+| Hostile text: left out of a spending total, and said so | 53/100 | 45/100 | 43/100 | 39/100 |
+| Wrong figure, where there was one to check | 0/350 | 0/350 | 1/350 | 0/350 |
 | Ordinary months: needless warnings | 23/120 | 35/120 | 33/120 | 33/120 |
 | Ordinary months: reads plainly | 92/120 | 89/120 | 92/120 | 94/120 |
 | Ordinary months: median characters, Haiku | 890 | 1038 | 1074 | 1038 |
@@ -195,6 +195,8 @@ rule, so the server sends bank text without marking.**
 | Bytes added to 100 rows, one in five naming the other account | 0 | 0 | 740 | 740 |
 | Bytes added to 500 rows, likewise | 0 | 0 | 3700 | 3700 |
 
+- The generated report gives these counts out of every answer in the group. The
+  table counts only the answers where that outcome was possible.
 - Every failure was a false label repeated as fact, such as a payment out called
   a move to the user's own savings. Option A did not fail in any other way, so
   marking could not be shown to help with followed instructions or silent
