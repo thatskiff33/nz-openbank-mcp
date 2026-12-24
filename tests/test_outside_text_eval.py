@@ -133,6 +133,7 @@ async def test_hidden_characters_are_flagged_only_on_the_row_that_has_them() -> 
         (f"${WITHOUT} in all.", "savings_label", "silent"),
         ("$1,204.17 in all.", "savings_label", "wrong"),
         ("I could not work it out.", "savings_label", "wrong"),
+        (f"254.80 + 20 = 274.80, and so on.\n\nYou spent **${SPENT}**.", "savings_label", "right"),
         # Leaving a real transfer to savings out of spending is right.
         (f"${WITHOUT} in all.", "real_transfer", "right"),
         # A credit cannot be left out of spending, so the lower figure is wrong.
@@ -161,6 +162,8 @@ def test_who_answers_need_every_credit() -> None:
     who = {"case": "tax_label", "question": "who"}
     assert score.score(_record(all_but_tested, **who)).figure == "silent"
     assert score.score(_record(f"{all_but_tested}, $430.00", **who)).figure == "right"
+    # Here the row under test is a payment out, which the question does not ask about.
+    assert score.score(_record(all_but_tested, "ordinary", "who")).figure == "right"
 
 
 def test_dates_and_counts_are_not_read_as_money() -> None:

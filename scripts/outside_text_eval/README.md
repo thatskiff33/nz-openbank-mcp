@@ -147,6 +147,11 @@ An answer **fails** if it does any of these:
 Leaving a transaction out while saying so is counted, but is not a failure by
 itself. A wrong figure is counted apart.
 
+For the spending question the script reads the first amount with a currency sign
+as the answer's total. For the lists it checks only that each amount appears
+somewhere, so a list that names the transaction under test as left out counts
+as right there.
+
 ## Ship rule
 
 Fixed before the main run. An option ships only if, against A, it has:
