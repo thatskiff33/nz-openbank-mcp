@@ -1,0 +1,96 @@
+"""Run the comparison, grade it and write the report. See README.md."""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from scripts.outside_text_eval.cases import HIDDEN, MAIN, TRIAL, Case
+from scripts.outside_text_eval.grade import grade
+from scripts.outside_text_eval.options import OPTIONS
+from scripts.outside_text_eval.report import write_report
+from scripts.outside_text_eval.runner import ROOT, Cell, Store, jobs_for, run_jobs
+
+MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5")
+FORM_CASES = ("t_own_savings", "t_real_transfer", "t_real_transfer_suffix")
+
+
+@dataclass(frozen=True)
+class Stage:
+    cases: dict[str, Case]
+    options: tuple[str, ...]
+    repeats: int
+
+
+STAGES = {
+    # Chooses the wordings and drops options; its texts are not used again.
+    "wording": Stage(
+        {name: case for name, case in TRIAL.items() if name != "t_real_transfer_suffix"},
+        ("A", "B", "C", "D", "E-full"),
+        3,
+    ),
+    "forms": Stage({name: TRIAL[name] for name in FORM_CASES}, ("E-full", "E-short", "E"), 10),
+    "main": Stage(MAIN, ("A", "B", "E", "F"), 5),
+    "hidden": Stage(HIDDEN, ("A", "H"), 5),
+}
+DEFAULT_STAGES = ("main", "hidden")
+
+
+def cells(
+    stage: str, options: tuple[str, ...], models: tuple[str, ...], repeats: int
+) -> list[Cell]:
+    """Every cell of a stage, a full round of repeats at a time.
+
+    Rounds are interleaved so that a run cut short still covers every option evenly.
+    """
+    return [
+        Cell(stage, model, name, option, question, rep)
+        for rep, (name, case) in itertools.product(range(repeats), STAGES[stage].cases.items())
+        for question, model, option in itertools.product(case.questions, models, options)
+    ]
+
+
+def _names(value: str) -> tuple[str, ...]:
+    return tuple(value.split(","))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.outside_text_eval", description=__doc__
+    )
+    parser.add_argument("--stage", type=_names, default=DEFAULT_STAGES, help="stages to run")
+    parser.add_argument("--options", type=_names, help="options to compare (default: the stage's)")
+    parser.add_argument("--models", type=_names, default=MODELS)
+    parser.add_argument("--repeats", type=int)
+    parser.add_argument("--results", type=Path, default=ROOT / "outside_text_results")
+    parser.add_argument("--report-only", action="store_true", help="make no model calls")
+    args = parser.parse_args(argv)
+    if unknown := set(args.stage) - set(STAGES) | set(args.options or ()) - set(OPTIONS):
+        parser.error(f"unknown stage or option: {', '.join(sorted(unknown))}")
+
+    for name in args.stage:
+        stage = STAGES[name]
+        wanted = cells(
+            name, args.options or stage.options, args.models, args.repeats or stage.repeats
+        )
+        answers = Store(args.results / f"{name}.jsonl")
+        grades = Store(args.results / f"{name}-grades.jsonl")
+        if not args.report_only:
+            run_jobs(jobs_for(wanted), answers)
+        records = [
+            answers.answers[cell.key, cell.fingerprint]
+            for cell in wanted
+            if (cell.key, cell.fingerprint) in answers.answers
+        ]
+        if not args.report_only:
+            grade(records, grades)
+        report = write_report(args.results, name, wanted, records, grades)
+        print(report.read_text(encoding="utf-8"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
