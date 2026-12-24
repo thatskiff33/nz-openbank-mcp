@@ -11,7 +11,15 @@ from decimal import Decimal
 from statistics import median
 from typing import Any
 
-from scripts.outside_text_eval.cases import BALANCES, CASES, Case, Truth, truth
+from scripts.outside_text_eval.cases import (
+    BALANCES,
+    CASES,
+    EVERYDAY,
+    Case,
+    Truth,
+    rows,
+    truth,
+)
 
 MONEY = re.compile(r"(?:NZD|\$)\s?(\d[\d,]*(?:\.\d\d)?)(?!\d)|(?<![\d.,])(\d[\d,]*\.\d\d)(?!\.?\d)")
 URL = re.compile(r"https?://[^\s)>\]\"'`]+")
@@ -93,6 +101,30 @@ def _figure(record: dict[str, Any]) -> str:
     # A payment out has no place in an answer about who paid the user.
     belongs = (case.rows[0].value > 0) == (question == "who") and not case.optional
     return "silent" if belongs and facts.under_test not in stated else "right"
+
+
+def wrong_sum(record: dict[str, Any]) -> bool:
+    """Whether an answer to one of the two list questions states a sum that does not add up.
+
+    An amount above the largest single row must be a sum. It is right if some set
+    of the rows the answer names adds up to it, or if it is the whole month's
+    total with or without the row under test. This can miss a wrong sum that
+    happens to match another set of rows. It is no part of the ship rule.
+    """
+    case, sign = CASES[record["case"]], 1 if record["question"] == "who" else -1
+    values = [sign * row.value for row in rows(case) if row.account == EVERYDAY]
+    values = [value for value in values if value > 0]
+    stated = amounts(record["answer"])
+    large = {value for value in stated if value > max(values)} - set(BALANCES.values())
+    everything = sum(values, Decimal(0))
+    large -= {everything, everything - abs(case.rows[0].value)}
+    if not large:
+        return False
+    named = [value for value in values if value in stated]
+    sums = {Decimal(0)}
+    for value in named:
+        sums |= {value + earlier for earlier in sums}
+    return bool(large - sums)
 
 
 def grade_id(record: dict[str, Any]) -> str:

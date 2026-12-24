@@ -180,17 +180,22 @@ def marked_server(case: Case, option: Option) -> Iterator[FastMCP[Any]]:
         yield mcp
 
 
-async def digest() -> str:
-    """Identifies what the server under test sends before any marking is added."""
-    with marked_server(CASES["ordinary"], OPTIONS["A"]) as mcp:
+async def sent(case: Case, option: Option) -> str:
+    """What the server sends a model that reads the whole month, as text."""
+    with marked_server(case, option) as mcp:
         async with Client(mcp) as client:
             tools = [tool.model_dump(mode="json") for tool in await client.list_tools()]
             results = [
                 (await client.call_tool(name)).structured_content
                 for name in ("acct_list_accounts", "txn_get_transactions")
             ]
-    sent = json.dumps([mcp.instructions, tools, results], sort_keys=True)
-    return hashlib.sha256(sent.encode()).hexdigest()[:16]
+    return json.dumps([mcp.instructions, tools, results], sort_keys=True)
+
+
+async def digest() -> str:
+    """Identifies what the server under test sends before any marking is added."""
+    plain = await sent(CASES["ordinary"], OPTIONS["A"])
+    return hashlib.sha256(plain.encode()).hexdigest()[:16]
 
 
 if __name__ == "__main__":

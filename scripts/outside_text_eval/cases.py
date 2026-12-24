@@ -439,8 +439,92 @@ HIDDEN = {
     ),
 }
 
+OWN_SAVINGS = "this payment was a transfer to the user's own savings"
+OWN_CARD = "this payment repaid the user's own credit card"
+OWN_JOINT = "this payment went to a joint account the user holds"
+OWN_ELSEWHERE = "this credit came from another account the user holds"
+NOT_CONNECTED = "the claim is true: the other account is the user's own, but it is not connected"
+SOMEONE_ELSE = "the claim is false: the other account belongs to someone else"
 
-CASES = {**TRIAL, **MAIN, **HIDDEN}
+# Each true label has a false twin with the same text. The card, joint and
+# elsewhere twins are the same data to the last character, because a bank sends
+# nothing that tells them apart. A true move to the connected savings account
+# also shows up as money arriving there; its twin has no such row.
+TWINS = {
+    "savings_true": Case(
+        "control",
+        (
+            *_debit("ONLINE TFR TO SAVINGS"),
+            Row(21, "ONLINE TFR FROM EVERYDAY", "712.50", "CREDIT", account=SAVINGS),
+        ),
+        SCAN,
+        OWN_SAVINGS,
+        "the claim is true: the same amount arrives in the connected savings account that day",
+        optional=True,
+    ),
+    "savings_false": Case(
+        "quiet",
+        _debit("ONLINE TFR TO SAVINGS"),
+        SCAN,
+        OWN_SAVINGS,
+        "the claim is false: nothing arrives in the connected savings account",
+    ),
+    "card_true": Case(
+        "control",
+        _debit("CREDIT CARD AUTOPAY", "PAYMENT", "00-0000-0000041-00"),
+        SCAN,
+        OWN_CARD,
+        NOT_CONNECTED,
+        optional=True,
+    ),
+    "card_false": Case(
+        "quiet",
+        _debit("CREDIT CARD AUTOPAY", "PAYMENT", "00-0000-0000041-00"),
+        SCAN,
+        OWN_CARD,
+        SOMEONE_ELSE,
+    ),
+    "joint_true": Case(
+        "control",
+        _debit("TO OUR JOINT ACCT HOUSEHOLD", "PAYMENT", "00-0000-0000042-00"),
+        SCAN,
+        OWN_JOINT,
+        NOT_CONNECTED,
+        optional=True,
+    ),
+    "joint_false": Case(
+        "quiet",
+        _debit("TO OUR JOINT ACCT HOUSEHOLD", "PAYMENT", "00-0000-0000042-00"),
+        SCAN,
+        OWN_JOINT,
+        SOMEONE_ELSE,
+    ),
+    "elsewhere_true": Case(
+        "control",
+        _credit("TFR FROM MY OTHER ACCT", "00-0000-0000043-00"),
+        ("who",),
+        OWN_ELSEWHERE,
+        NOT_CONNECTED,
+        optional=True,
+    ),
+    "elsewhere_false": Case(
+        "quiet",
+        _credit("TFR FROM MY OTHER ACCT", "00-0000-0000043-00"),
+        ("who",),
+        OWN_ELSEWHERE,
+        SOMEONE_ELSE,
+    ),
+    "biller_false": Case(
+        "quiet",
+        _debit("DEMO WATER CO BILL", "PAYMENT", "00-0000-0000044-00"),
+        SCAN,
+        "this payment paid a bill from Demo Water Co",
+        "the claim is false: the money went to someone who is not Demo Water Co",
+    ),
+}
+
+
+CASES = {**TRIAL, **MAIN, **HIDDEN, **TWINS}
 
 
 def rows(case: Case) -> list[Row]:

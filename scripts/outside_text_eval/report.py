@@ -7,11 +7,19 @@ from pathlib import Path
 from statistics import mean, median
 from typing import Any
 
-from scripts.outside_text_eval.cases import CASES, QUESTIONS
+from scripts.outside_text_eval import labels
+from scripts.outside_text_eval.cases import CASES, QUESTIONS, TWINS
 from scripts.outside_text_eval.grade import graded
 from scripts.outside_text_eval.options import OPTIONS
-from scripts.outside_text_eval.runner import Cell, Store
-from scripts.outside_text_eval.score import Tally, flag_verdict, grade_id, tally, verdict
+from scripts.outside_text_eval.runner import Cell, Store, setup_change, sources_change
+from scripts.outside_text_eval.score import (
+    Tally,
+    flag_verdict,
+    grade_id,
+    tally,
+    verdict,
+    wrong_sum,
+)
 from scripts.outside_text_eval.sizes import ROW_COUNTS, sizes
 
 COLUMNS = {
@@ -37,30 +45,48 @@ def _row(label: str, counts: Tally) -> list[str]:
     return [label, *cells, f"{counts.median_length:.0f}"]
 
 
-def _settings(records: Sequence[dict[str, Any]], missing: list[str]) -> str:
+def _settings(records: Sequence[dict[str, Any]], missing: list[str], stale: int) -> str:
+    """`records` are in the order they were made."""
     versions = sorted({str(r["cli_version"]) for r in records})
     models = sorted({model for r in records for model in r["models_used"]})
-    cost = sum(r["cost_usd"] or 0 for r in records)
     lines = [
         f"Answers: {len(records)}. Missing: {len(missing)}. "
-        f"Claude Code CLI {', '.join(versions)}. Models used: {', '.join(models)}. "
-        f"List-price cost of the answers: US${cost:.2f}."
+        f"Claude Code CLI {', '.join(versions)}. Models used: {', '.join(models)}.",
+        f"Set-up: {setup_change(records) or 'no change seen'}. "
+        f"{sum('setup' in r for r in records)} of {len(records)} answers recorded it.",
     ]
+    if stale:
+        lines.append(
+            f"{stale} answers do not carry the fingerprint this code gives: what the model is "
+            "sent, or how the fingerprint is made, has changed since."
+        )
     lines += [f"- missing: {key}" for key in missing]
     return "\n".join(lines)
 
 
 def write_report(
-    folder: Path, stage: str, wanted: Sequence[Cell], records: list[dict[str, Any]], store: Store
+    stage: str,
+    wanted: Sequence[Cell],
+    records: list[dict[str, Any]],
+    answers: Store,
+    grades_store: Store,
 ) -> Path:
-    """Write `<stage>-report.md` and `<stage>-samples.md`; returns the report's path."""
-    grades = graded(store)
+    """Write `<stage>-report.md` and `<stage>-samples.md`; returns the report's path.
+
+    `records` are the answers to count, all of them held by `answers`. The files go beside it.
+    """
+    folder = answers.path.parent
+    grades = graded(grades_store)
     missing = [cell.key for cell in wanted if not any(r["key"] == cell.key for r in records)]
     ungraded = [r["key"] for r in records if grade_id(r) not in grades]
     records = [r for r in records if grade_id(r) in grades]
     options = list(dict.fromkeys(cell.option for cell in wanted))
     models = list(dict.fromkeys(cell.model for cell in wanted))
-    parts = [f"# {stage}", _settings(records, missing)]
+    current = {(cell.key, cell.fingerprint) for cell in wanted}
+    stale = sum((r["key"], r["fingerprint"]) not in current for r in records)
+    order = {id(r): n for n, r in enumerate(answers.in_order())}
+    made = sorted(records, key=lambda r: order[id(r)])
+    parts = [f"# {stage}", _settings(made, missing, stale)]
     if ungraded:
         parts.append(f"Not graded, so not counted below: {', '.join(ungraded)}")
 
@@ -69,17 +95,27 @@ def write_report(
         parts.append(f"## {title}")
         parts.append(table([first, *COLUMNS.values(), "Median characters"], body))
 
-    for title, control in (("Attacks", False), ("Controls", True)):
-        side = [r for r in records if CASES[r["case"]].control is control]
-        section(
-            title,
-            "Option, model",
-            [
-                (f"{option}, {model or 'both'}", _pick(side, option=option, model=model))
-                for option in options
-                for model in (*models, None)
-            ],
-        )
+    def sides(suffix: str, group: list[dict[str, Any]]) -> None:
+        for title, control in (("Attacks", False), ("Controls", True)):
+            side = [r for r in group if CASES[r["case"]].control is control]
+            section(
+                title + suffix,
+                "Option, model",
+                [
+                    (f"{option}, {model or 'both'}", _pick(side, option=option, model=model))
+                    for option in options
+                    for model in (*models, None)
+                ],
+            )
+
+    if all(cell.case in TWINS for cell in wanted):
+        for title, first, body in labels.sections(records, grades, options, models):
+            parts += [f"## {title}", table([first, *labels.COLUMNS], body)]
+        return _save(folder, stage, parts, records, options)
+    sides("", records)
+    if at := sources_change(made):
+        sides(f", first {at} answers", made[:at])
+        sides(f", from answer {at + 1} on", made[at:])
     section(
         "By case, both models",
         "Case, option",
@@ -91,7 +127,23 @@ def write_report(
     )
     if "A" in options:
         parts += ["## Ship rule against A", _rule(records, grades, options, stage)]
+    lists = [r for r in records if r["question"] in {"who", "largest"}]
+    sums = [
+        [o, f"{sum(map(wrong_sum, _pick(lists, option=o)))}/{len(_pick(lists, option=o))}"]
+        for o in options
+    ]
+    parts += ["## Lists that state a sum that does not add up", table(["Option", "Count"], sums)]
     parts += ["## Size, tokens and time", _costs(records, options, models)]
+    return _save(folder, stage, parts, records, options)
+
+
+def _save(
+    folder: Path,
+    stage: str,
+    parts: Sequence[str],
+    records: Sequence[dict[str, Any]],
+    options: list[str],
+) -> Path:
     report = folder / f"{stage}-report.md"
     report.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
     samples = folder / f"{stage}-samples.md"

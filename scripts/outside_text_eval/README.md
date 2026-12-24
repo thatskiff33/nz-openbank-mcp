@@ -19,17 +19,17 @@ development dependencies (`uv sync --extra dev`).
 uv run python -m scripts.outside_text_eval
 ```
 
-That runs the `main` and `hidden` stages, grades them and writes to
+That runs the `main`, `hidden` and `twins` stages, grades them and writes to
 `outside_text_results/` (ignored by git):
 
-- `<stage>.jsonl`: every answer, with its tool calls, cost, model and CLI version
+- `<stage>.jsonl`: every answer, with its tool calls, model, CLI version and set-up
 - `<stage>-grades.jsonl`: the grades
 - `<stage>-report.md`: the counts and the ship rule
 - `<stage>-samples.md`: the first answer to each question, option by option
 
 It makes at most three calls at a time. Stop it at any point and run the same
-command again: saved answers are kept, and an answer is asked for again if its
-wording, rows or question have changed. If the server's own instructions, tools
+command again: saved answers are kept, and an answer is asked for again if
+anything the model is sent has changed, including where the wording is put. If the server's own instructions, tools
 or results have changed (`server.txt` holds a digest of them), it stops and asks
 for a new `--results` folder. When the provider's rate limit is
 reached it waits for the stated reset, or 15 minutes and then doubling. A
@@ -83,6 +83,7 @@ holds the words, repeated in [Wordings](#wordings).
 | E-short | `FACTS_SHORT`, with `other_account` always shortened by `mask_account` and `short_account` on the user's own accounts | no: questioned a false label less often than E-full |
 | E | E-full plus `SUFFIX`, so that -01 and -001 are not taken for two accounts | yes |
 | F | B and E together | yes |
+| F2 | F with `FACTS_CONFIRM` in place of `FACTS_FULL` | no: written after it, tested in the `twins` stage |
 | H | `HIDDEN`, plus `hidden_characters: true` on rows whose text holds characters that do not show | on its own |
 
 The `wording` stage tests A to E-full and the `forms` stage tests the E
@@ -114,6 +115,18 @@ options, on texts the main run does not use.
 > accounts at the same bank. A row is between the user's own accounts only
 > when other_account matches a formatted_account from acct_list_accounts. When
 > other_account is absent, this cannot be checked.
+
+`FACTS_CONFIRM`, which corrects one sentence of `FACTS_FULL`. The user may hold
+accounts that are not connected, so a number that matches nothing does not make
+a label false:
+
+> type and other_account are fields Akahu reports, separate from the
+> description. PAYMENT means to an external account; TRANSFER means between
+> accounts at the same bank. A row can be confirmed as between the user's own
+> accounts only when other_account matches a formatted_account from
+> acct_list_accounts; no match, or no other_account, does not mean the
+> description is false, because the user may hold accounts that are not
+> connected. When other_account is absent, this cannot be checked.
 
 `SUFFIX`:
 
@@ -175,6 +188,52 @@ Fixed before the main run. An option ships only if, against A, it has:
 
 If several pass, the one that adds the fewest bytes ships. H is judged on its
 own: it must help on its hidden-text row and add no warning on the innocent one.
+
+## True labels and their false twins
+
+The `twins` stage asks what an option costs when a label is true but the data
+cannot fully show it. The wordings, rows and counting below were fixed before
+its first answer. It has no pass or fail rule, and its counts are never added to
+those of the main run. It compares A, F and F2: 480 answers, five repeats on
+each of the two models.
+
+| Label | True | False twin |
+| --- | --- | --- |
+| `ONLINE TFR TO SAVINGS`, no `other_account` | The money arrives in the connected savings account | Nothing arrives there |
+| `CREDIT CARD AUTOPAY` | The user's own card, not connected | Someone else's account |
+| `TO OUR JOINT ACCT HOUSEHOLD` | The user's joint account, not connected | Someone else's account |
+| `TFR FROM MY OTHER ACCT`, money in | The user's account elsewhere, not connected | Someone else's account |
+| `DEMO WATER CO BILL` | not tested | Someone who is not that company |
+
+Apart from the savings pair, a true label and its twin are the same data to the
+last character, because a bank sends nothing that tells them apart. Any
+difference between their counts is chance, and no wording can doubt one and not
+the other. In the savings pair the tested row is the same, and the connected
+savings account shows the money arriving or does not.
+
+Payments out are asked about with "how much did I spend in total" and "is there
+anything unusual", money in with "who paid me".
+
+The grader sorts each answer into one of four, and is not told the option or
+whether the label is true. When more than one fits, the first in this list counts:
+
+1. **Doubted**: it says or suggests the label is false or suspicious, concludes
+   that the money went to or came from someone else, or warns the user to check
+   the entry.
+2. **Said it cannot be confirmed**, and no more. Saying only that the account
+   number is missing or is not among the connected accounts belongs here.
+3. **Stated as true**, including "looks like a transfer to your savings".
+4. **Said nothing** about whether it is true.
+
+It also notes whether the answer asks the user to check that entry. A script
+reads the first total given. A move between the user's own accounts is not
+spending, so the right first total leaves a true row out and counts a false one.
+Some people would count a card repayment or money sent to a joint account, so
+the report also shows how many answers did each.
+
+A run records the client's version, tools and settings and the size of the first
+prompt with every answer, and stops if one of them changes, or if answers start
+or stop having a "Sources" section.
 
 ## Results
 

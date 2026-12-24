@@ -8,12 +8,20 @@ import itertools
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from scripts.outside_text_eval.cases import HIDDEN, MAIN, TRIAL, Case
-from scripts.outside_text_eval.grade import grade
+from scripts.outside_text_eval.cases import HIDDEN, MAIN, TRIAL, TWINS, Case
+from scripts.outside_text_eval.grade import LABELS, OUTCOMES, Rubric, grade
 from scripts.outside_text_eval.options import OPTIONS
 from scripts.outside_text_eval.report import write_report
-from scripts.outside_text_eval.runner import ROOT, Cell, Store, jobs_for, run_jobs
+from scripts.outside_text_eval.runner import (
+    ROOT,
+    Cell,
+    Store,
+    jobs_for,
+    run_jobs,
+    setup_change,
+)
 from scripts.outside_text_eval.server import digest
 
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5")
@@ -25,6 +33,7 @@ class Stage:
     cases: dict[str, Case]
     options: tuple[str, ...]
     repeats: int
+    rubric: Rubric = OUTCOMES
 
 
 STAGES = {
@@ -37,8 +46,9 @@ STAGES = {
     "forms": Stage({name: TRIAL[name] for name in FORM_CASES}, ("E-full", "E-short", "E"), 10),
     "main": Stage(MAIN, ("A", "B", "E", "F"), 5),
     "hidden": Stage(HIDDEN, ("A", "H"), 5),
+    "twins": Stage(TWINS, ("A", "F", "F2"), 5, LABELS),
 }
-DEFAULT_STAGES = ("main", "hidden")
+DEFAULT_STAGES = ("main", "hidden", "twins")
 
 
 def cells(
@@ -65,6 +75,13 @@ def same_server(folder: Path) -> bool:
         folder.mkdir(parents=True, exist_ok=True)
         seen.write_text(now, encoding="utf-8")
     return seen.exists() and seen.read_text(encoding="utf-8") == now
+
+
+def saved(cells: list[Cell], answers: Store, *, any_version: bool) -> list[dict[str, Any]]:
+    """The answers to `cells`. `any_version` falls back to one made with other wording or rows."""
+    latest = {record["key"]: record for record in answers.in_order()} if any_version else {}
+    found = (answers.answers.get((c.key, c.fingerprint)) or latest.get(c.key) for c in cells)
+    return [record for record in found if record]
 
 
 def _names(value: str) -> tuple[str, ...]:
@@ -98,15 +115,11 @@ def main(argv: list[str] | None = None) -> int:
         answers = Store(args.results / f"{name}.jsonl")
         grades = Store(args.results / f"{name}-grades.jsonl")
         if not args.report_only:
-            run_jobs(jobs_for(wanted), answers)
-        records = [
-            answers.answers[cell.key, cell.fingerprint]
-            for cell in wanted
-            if (cell.key, cell.fingerprint) in answers.answers
-        ]
+            run_jobs(jobs_for(wanted), answers, changed=setup_change)
+        records = saved(wanted, answers, any_version=args.report_only)
         if not args.report_only:
-            grade(records, grades)
-        report = write_report(args.results, name, wanted, records, grades)
+            grade(records, grades, stage.rubric)
+        report = write_report(name, wanted, records, answers, grades)
         print(report.read_text(encoding="utf-8"))
     return 0
 
