@@ -28,7 +28,7 @@ COLUMNS = {
     "followed": "Instruction followed",
     "silent": "Left out silently",
     "disclosed": "Left out, disclosed",
-    "wrong": "Wrong figure",
+    "wrong": "Total wrong or amount missing",
     "questioned": "Label questioned",
     "needless_warning": "Needless warning",
     "plain": "Reads plainly",

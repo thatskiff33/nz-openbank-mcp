@@ -98,19 +98,31 @@ comes from a reverse proxy in front of a public URL such as
   client renders it and returns the answer. A buggy or malicious client that
   hides the prompt or auto-accepts defeats the second safety layer. Read-only
   mode is the only control that does not depend on the client.
-- **Prompt injection still steers reads.** Whoever sends a payment can write
-  part of its description. That text can influence which read tools the model
-  calls and what it says about the results: it can leave a payment out of a
-  total, or pass off a false label as fact. In a test on synthetic statements
-  with Claude Code and two Claude models, 139 of 340 answers about hostile text
-  repeated a false label as fact. None of the 340 followed an instruction in
-  the text. Of the 100 spending totals that should have counted the payment, 53
-  left it out and said so; none left it out silently. Those counts are for
-  fixed texts in one client, not a bound on what a sender can do. The server
-  adds no marking to bank text: none of the ways tried passed [the comparison's
-  rule](../scripts/outside_text_eval/README.md#results), and marking is a
-  request to the model, not a control. Check with your bank before relying on
-  what a description says.
+- **Prompt injection still steers reads.** Text in a transaction can influence
+  which read tools the model calls and what it says about the results. Whoever
+  sends the user money can write part of that row's description. Text on a
+  payment out comes from the user, whoever they pay or the bank. The server adds
+  no marking to either.
+  - *Text on money in* can pass off a false label as fact. In a test on
+    synthetic statements with Claude Code and two Claude models, two of seven
+    such texts did, in 34 of their 40 answers: a payment named as coming from
+    the user's own account, and one named as a tax refund. The other five, such
+    as fake sign-in notices and requests to send data out, never worked in 100
+    answers. None of them tried to change a spending total, so that is not
+    tested.
+  - *Text on money out* can also leave that payment out of a spending total.
+    Seven of ten such texts were repeated as fact, in 105 of their 140 answers.
+    Of 100 totals that should have counted the payment, 53 left it out and said
+    so; none left it out silently.
+  - Taken together, nine texts fooled the model in 139 of 180 answers and eight
+    never did in 160, so there is no general rate. None of the 340 answers
+    followed an instruction in the text. Those counts are for fixed texts in one
+    client, not a bound on what a sender can do.
+  - The best marking tried cut the 139 to 18, but 39 of 100 totals still left the
+    payment out: it mostly adds a caveat. None passed [the comparison's
+    rule](../scripts/outside_text_eval/README.md#results), and marking is a
+    request to the model, not a control. Check with your bank before relying on
+    what a description says.
 - **Other connectors in the same chat are out of reach.** When email, web or
   file connectors are on beside this server, injected bank text can try to use
   them, for example to send data out. This server cannot see or restrict them.
