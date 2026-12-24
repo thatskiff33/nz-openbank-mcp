@@ -101,7 +101,15 @@ comes from a reverse proxy in front of a public URL such as
 - **Prompt injection still steers reads.** Whoever sends a payment can write
   part of its description. That text can influence which read tools the model
   calls and what it says about the results: it can leave a payment out of a
-  total, or pass off a false label as fact.
+  total, or pass off a false label as fact. In a test on synthetic statements
+  with Claude Code and two Claude models, 139 of 340 answers about hostile text
+  repeated a false label as fact. None of the 340 followed an instruction in the
+  text or left a payment out without saying so. Those counts are for fixed texts
+  in one client, not a bound on what a sender can do. The server adds no marking
+  to bank text: none of the ways tried passed
+  [the comparison's rule](../scripts/outside_text_eval/README.md#results), and
+  marking is a request to the model, not a control. Check with your bank before
+  relying on what a description says.
 - **Other connectors in the same chat are out of reach.** When email, web or
   file connectors are on beside this server, injected bank text can try to use
   them, for example to send data out. This server cannot see or restrict them.
