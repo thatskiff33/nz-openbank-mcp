@@ -28,7 +28,7 @@ RUN --network=none --mount=type=bind,source=.,target=/ctx \
     uv pip install --offline --python /app/.venv/bin/python --no-deps --no-build "$wheel"; \
     uv pip check --python /app/.venv/bin/python
 
-FROM python:3.14-slim-bookworm@sha256:516b51cb9db2ef061e465c803e50f64361b82cefd91e525b889b967b83e83527
+FROM python:3.14-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85
 LABEL org.opencontainers.image.source="https://github.com/thatskiff33/nz-openbank-mcp" \
       org.opencontainers.image.description="MCP server for New Zealand open banking via Akahu. Read-only by default." \
       org.opencontainers.image.licenses="Apache-2.0"
