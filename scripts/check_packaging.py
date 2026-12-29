@@ -39,6 +39,7 @@ PINNED_DEFAULTS = {
     "akahu_read_only": "true",
     "akahu_automation_bypass": "false",
     "akahu_mask_accounts": "false",
+    "akahu_mark_bank_text": "false",
 }
 SENSITIVE_KEYS = {"akahu_user_token", "akahu_app_token"}
 # Dockerfile RUN commands are checked against an allowlist, so anything that

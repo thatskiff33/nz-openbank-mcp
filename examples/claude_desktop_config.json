@@ -12,7 +12,8 @@
         "AKAHU_APP_TOKEN": "app_token_REPLACE_ME",
         "AKAHU_READ_ONLY": "true",
         "AKAHU_AUTOMATION_BYPASS": "false",
-        "AKAHU_MASK_ACCOUNTS": "false"
+        "AKAHU_MASK_ACCOUNTS": "false",
+        "AKAHU_MARK_BANK_TEXT": "false"
       }
     }
   }

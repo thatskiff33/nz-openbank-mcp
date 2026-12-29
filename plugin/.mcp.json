@@ -12,7 +12,8 @@
         "AKAHU_APP_TOKEN": "${user_config.akahu_app_token}",
         "AKAHU_READ_ONLY": "${user_config.akahu_read_only}",
         "AKAHU_AUTOMATION_BYPASS": "${user_config.akahu_automation_bypass}",
-        "AKAHU_MASK_ACCOUNTS": "${user_config.akahu_mask_accounts}"
+        "AKAHU_MASK_ACCOUNTS": "${user_config.akahu_mask_accounts}",
+        "AKAHU_MARK_BANK_TEXT": "${user_config.akahu_mark_bank_text}"
       }
     }
   }
