@@ -160,13 +160,17 @@ class AkahuConfig(_Settings):
         default=False,
         description="Mask account numbers to bank code, last four digits and suffix",
     )
+    mark_bank_text: bool = Field(
+        default=False,
+        description="Warn the model that bank text is not proof and show other_account",
+    )
     request_timeout: int = Field(default=10, ge=1, le=120)
     log_level: LogLevel = Field(default="INFO")
 
-    @field_validator("mask_accounts", mode="before")
+    @field_validator("mask_accounts", "mark_bank_text", mode="before")
     @classmethod
-    def _unset_mask_is_default(cls, value: object) -> object:
-        # A host install from before this setting existed may pass an empty
+    def _unset_is_off(cls, value: object) -> object:
+        # A host install from before one of these existed may pass an empty
         # value or the unresolved placeholder; both mean the default.
         if isinstance(value, str) and (
             not value.strip() or re.fullmatch(r"\$\{[^}]*\}", value.strip())

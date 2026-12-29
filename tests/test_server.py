@@ -589,6 +589,19 @@ def test_startup_banner_when_readonly(fake_env: None, caplog: pytest.LogCaptureF
     blob = "\n".join(r.message for r in caplog.records)
     assert "read-only" in blob.lower()
     assert "Account numbers are shown in full" in blob
+    assert "AKAHU_MARK_BANK_TEXT" not in blob
+
+
+def test_startup_banner_says_when_bank_text_is_marked(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from nz_openbank_mcp.server import log_startup_banner
+
+    monkeypatch.setenv("AKAHU_MARK_BANK_TEXT", "true")
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        log_startup_banner()
+    blob = "\n".join(r.message for r in caplog.records)
+    assert "show the other party's account number" in blob
 
 
 def test_startup_banner_says_when_accounts_are_masked(

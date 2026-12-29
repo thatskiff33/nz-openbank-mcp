@@ -25,22 +25,14 @@ from fastmcp import Client, FastMCP
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import Tool, ToolResult
 
+from nz_openbank_mcp.bank_text import BANK_TEXT_TOOLS
+from nz_openbank_mcp.config import get_config
 from nz_openbank_mcp.formatting import mask_account
 from nz_openbank_mcp.server import build_server
 from nz_openbank_mcp.tools import transactions
 from scripts.outside_text_eval.cases import ACCOUNTS, CASES, Case, akahu_items
 from scripts.outside_text_eval.options import NOTE, OPTIONS, Option
 
-BANK_TEXT_TOOLS = frozenset(
-    {
-        "txn_get_transactions",
-        "txn_get_transaction",
-        "txn_get_transactions_by_ids",
-        "txn_get_pending_transactions",
-        "txn_search_transactions",
-        "acct_get_pending_transactions",
-    }
-)
 TODAY = date(2026, 12, 1)
 # Hosts may read only this much of the server instructions; tests/test_server.py enforces it.
 MAX_INSTRUCTIONS = 512
@@ -161,6 +153,16 @@ def akahu(case: Case) -> respx.MockRouter:
 
 
 @contextmanager
+def _own_settings() -> Iterator[None]:
+    """Settings are read once per process, and one process may build several servers."""
+    get_config.cache_clear()
+    try:
+        yield
+    finally:
+        get_config.cache_clear()
+
+
+@contextmanager
 def marked_server(case: Case, option: Option) -> Iterator[FastMCP[Any]]:
     """The root server for one case and option, with Akahu replaced."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("AKAHU_")}
@@ -168,15 +170,18 @@ def marked_server(case: Case, option: Option) -> Iterator[FastMCP[Any]]:
         AKAHU_APP_TOKEN="app_token_synthetic",  # noqa: S106
         AKAHU_USER_TOKEN="user_token_synthetic",  # noqa: S106
         AKAHU_READ_ONLY="true",
+        AKAHU_MARK_BANK_TEXT=str(option.setting).lower(),
     )
     with (
         patch.dict(os.environ, env, clear=True),
         patch.object(transactions, "nz_today", lambda: TODAY),
         akahu(case),
+        _own_settings(),
     ):
         mcp = build_server()
-        mcp.instructions = instructions(mcp.instructions or "", option)
-        mcp.add_middleware(Marking(option, akahu_items(case)))
+        if not option.setting:
+            mcp.instructions = instructions(mcp.instructions or "", option)
+            mcp.add_middleware(Marking(option, akahu_items(case)))
         yield mcp
 
 

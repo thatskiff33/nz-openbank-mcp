@@ -12,10 +12,12 @@ from pydantic import BeforeValidator, Field
 from nz_openbank_mcp import deps
 from nz_openbank_mcp.aio import pair
 from nz_openbank_mcp.client import AkahuClient, TransactionPages, check_akahu_id
+from nz_openbank_mcp.config import get_config
 from nz_openbank_mcp.formatting import (
     akahu_bound,
     format_money,
     local_date,
+    mask_account,
     money_number,
     nz_day,
     nz_today,
@@ -91,6 +93,15 @@ async def _scan(
     }
 
 
+def _other_account(txn: Transaction | PendingTransaction) -> dict[str, str]:
+    """Akahu's own field for the other side's account; empty unless AKAHU_MARK_BANK_TEXT=true."""
+    cfg = get_config()
+    number = txn.meta.other_account if txn.meta else None
+    if not cfg.mark_bank_text or not number:
+        return {}
+    return {"other_account": mask_account(number) if cfg.mask_accounts else number}
+
+
 def _summarise(txn: Transaction, currencies: dict[str, str]) -> dict[str, Any]:
     """Settled transaction in the LLM-facing shape, in its account's currency."""
     currency = currencies.get(txn.account)
@@ -105,6 +116,7 @@ def _summarise(txn: Transaction, currencies: dict[str, str]) -> dict[str, Any]:
         "type": txn.type,
         "merchant": txn.merchant.name if txn.merchant else None,
         "category": txn.category.name if txn.category else None,
+        **_other_account(txn),
     }
 
 
@@ -121,6 +133,7 @@ def summarise_pending(txn: PendingTransaction, currency: str | None) -> dict[str
         "merchant": txn.merchant.name if txn.merchant else None,
         "category": txn.category.name if txn.category else None,
         "pending": True,
+        **_other_account(txn),
     }
 
 
