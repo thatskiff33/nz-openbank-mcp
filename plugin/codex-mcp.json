@@ -4,7 +4,7 @@
       "command": "uvx",
       "args": [
         "--from",
-        "nz-openbank-mcp==0.1.8",
+        "nz-openbank-mcp==0.2.0",
         "nz-openbank-mcp"
       ],
       "env_vars": [

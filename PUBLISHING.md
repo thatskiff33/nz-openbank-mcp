@@ -65,7 +65,7 @@ or renamed. Step 5 is done once, on the day of the first npm release.
       ```bash
       npm login
       npm publish --access public --tag placeholder
-      npm deprecate nz-openbank-mcp@0.0.0-placeholder.0 "Placeholder with no code; use 0.1.8 or later"
+      npm deprecate nz-openbank-mcp@0.0.0-placeholder.0 "Placeholder with no code; use 0.2.0 or later"
       ```
 
    3. Add the trusted publisher, on the release day only: a new trusted
