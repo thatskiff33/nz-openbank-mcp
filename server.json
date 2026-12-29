@@ -63,6 +63,14 @@
           "isRequired": false,
           "isSecret": false,
           "default": "false"
+        },
+        {
+          "name": "AKAHU_MARK_BANK_TEXT",
+          "description": "When 'true', asks the assistant not to take transaction descriptions as fact, and adds the other party's account number to transactions, which sends it to your AI provider. Expect more caveats in answers. A request, not a control. Default 'false'.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false"
         }
       ]
     },
@@ -109,6 +117,14 @@
         {
           "name": "AKAHU_MASK_ACCOUNTS",
           "description": "When 'true', account numbers show only the bank code, last four digits and suffix. Default 'false' shows them in full. Transaction descriptions are never masked.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false"
+        },
+        {
+          "name": "AKAHU_MARK_BANK_TEXT",
+          "description": "When 'true', asks the assistant not to take transaction descriptions as fact, and adds the other party's account number to transactions, which sends it to your AI provider. Expect more caveats in answers. A request, not a control. Default 'false'.",
           "format": "string",
           "isRequired": false,
           "isSecret": false,

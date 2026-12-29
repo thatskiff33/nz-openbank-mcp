@@ -83,6 +83,13 @@ title = "Mask account numbers"
 description = "When 'true', account numbers show only the bank code, last four digits and suffix. Default 'false' shows them in full. Transaction descriptions are never masked."
 default = "false"
 
+[[setting]]
+var = "AKAHU_MARK_BANK_TEXT"
+key = "akahu_mark_bank_text"
+title = "Warn that bank labels are not proof"
+description = "When 'true', asks the assistant not to take transaction descriptions as fact, and adds the other party's account number to transactions, which sends it to your AI provider. Expect more caveats in answers. A request, not a control. Default 'false'."
+default = "false"
+
 # Tool list shown by hosts before install. tests/test_plugin_manifests.py checks it
 # against the server's tools.
 

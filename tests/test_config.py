@@ -378,38 +378,41 @@ def test_oauth_config_rejects_bad_allowlist_entries(
         McpOAuthConfig()
 
 
-def test_mask_accounts_defaults_off_and_reads_the_environment(
-    fake_env: None, monkeypatch: pytest.MonkeyPatch
+LATER_SETTINGS = pytest.mark.parametrize("name", ["mask_accounts", "mark_bank_text"])
+
+
+@LATER_SETTINGS
+def test_later_settings_default_off_and_read_the_environment(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     from nz_openbank_mcp.config import AkahuConfig
 
-    monkeypatch.delenv("AKAHU_MASK_ACCOUNTS", raising=False)
-    assert AkahuConfig().mask_accounts is False
-    monkeypatch.setenv("AKAHU_MASK_ACCOUNTS", "true")
-    assert AkahuConfig().mask_accounts is True
+    monkeypatch.delenv(f"AKAHU_{name.upper()}", raising=False)
+    assert getattr(AkahuConfig(), name) is False
+    monkeypatch.setenv(f"AKAHU_{name.upper()}", "true")
+    assert getattr(AkahuConfig(), name) is True
 
 
-@pytest.mark.parametrize(
-    "value",
-    ["", "  ", "${user_config.akahu_mask_accounts}", "${AKAHU_MASK_ACCOUNTS:-false}"],
-)
-def test_mask_accounts_empty_or_unresolved_means_the_default(
-    fake_env: None, monkeypatch: pytest.MonkeyPatch, value: str
+@LATER_SETTINGS
+@pytest.mark.parametrize("value", ["", "  ", "${user_config.akahu_KEY}", "${AKAHU_KEY:-false}"])
+def test_later_settings_empty_or_unresolved_mean_the_default(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, name: str, value: str
 ) -> None:
     """An install from before the setting existed must still start."""
     from nz_openbank_mcp.config import AkahuConfig
 
-    monkeypatch.setenv("AKAHU_MASK_ACCOUNTS", value)
-    assert AkahuConfig().mask_accounts is False
+    monkeypatch.setenv(f"AKAHU_{name.upper()}", value)
+    assert getattr(AkahuConfig(), name) is False
 
 
-def test_mask_accounts_rejects_other_values(
-    fake_env: None, monkeypatch: pytest.MonkeyPatch
+@LATER_SETTINGS
+def test_later_settings_reject_other_values(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     from nz_openbank_mcp.config import AkahuConfig
 
-    monkeypatch.setenv("AKAHU_MASK_ACCOUNTS", "sometimes")
-    with pytest.raises(ValidationError, match="mask_accounts"):
+    monkeypatch.setenv(f"AKAHU_{name.upper()}", "sometimes")
+    with pytest.raises(ValidationError, match=name):
         AkahuConfig()
 
 

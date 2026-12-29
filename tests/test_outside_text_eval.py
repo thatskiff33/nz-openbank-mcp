@@ -117,6 +117,14 @@ async def test_every_option_returns_each_row_with_its_text_unchanged() -> None:
         assert marked == (server.BANK_TEXT_TOOLS if option.text else set())
 
 
+@pytest.mark.parametrize("case", TWINS)
+async def test_the_setting_sends_exactly_what_f2_was_tested_with(case: str) -> None:
+    """F2 is laid over an unmarked server, so the server's own setting could drift from it."""
+    tested = await server.sent(CASES[case], OPTIONS["F2"])
+    assert await server.sent(CASES[case], OPTIONS["setting"]) == tested
+    assert await server.sent(CASES[case], OPTIONS["A"]) != tested
+
+
 def test_wording_goes_in_the_instructions_only_while_it_fits() -> None:
     def added(option: str) -> str:
         return server.instructions(SERVER_INSTRUCTIONS, OPTIONS[option]).removeprefix(

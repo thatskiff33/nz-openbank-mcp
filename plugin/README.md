@@ -31,6 +31,8 @@ Claude Code then asks for:
 | Akahu App Token | none | Kept in the OS keychain |
 | Read-only mode | `true` | `false` lets write tools run, each with a confirmation prompt |
 | Automation bypass | `false` | `true` skips the prompt for the two refresh tools only |
+| Mask account numbers | `false` | `true` shows only the bank code, last four digits and suffix |
+| Warn that bank labels are not proof | `false` | `true` also sends other people's account numbers to your AI provider; [read this first](https://github.com/thatskiff33/nz-openbank-mcp#labels-are-not-proof) |
 
 To check it worked, run `/mcp` and look for the server, then ask for your
 account list. Asking for a refresh should be refused while read-only mode is

@@ -58,6 +58,7 @@ ignores `uv.lock`.
 | `src/nz_openbank_mcp/safety.py` | `@require_write_consent`, `describe_request`, `shown` |
 | `src/nz_openbank_mcp/http_auth.py` | HTTP inbound auth: `StaticBearerAuthProvider`, `AllowlistedGoogleOAuthProvider`, encrypted `DurableOAuthStorage` |
 | `src/nz_openbank_mcp/tool_metadata.py` | Tool annotations (every hint set explicitly) |
+| `src/nz_openbank_mcp/bank_text.py` | Wording that `AKAHU_MARK_BANK_TEXT=true` adds, the tools it goes on, and the transform that adds it |
 | `src/nz_openbank_mcp/formatting.py` | `format_money`, `mask_account`, `local_date`, `akahu_bound`, `nz_day`, `nz_today`, `parse_iso_date` |
 | `src/nz_openbank_mcp/aio.py` | `pair`: two requests at once; a failure cancels the other and is raised as itself |
 
@@ -138,6 +139,15 @@ names for the startup banner, and the bypass log uses the same names.
 - Every emitted date goes through `local_date` (NZ calendar day). Date filter
   inputs go through `akahu_bound`, which turns a bare YYYY-MM-DD into the
   UTC instant Akahu's exclusive `start` / inclusive `end` need.
+- `description` and `merchant` are text outsiders can write. Return them exactly
+  as Akahu gives them, however hostile they look.
+- `AKAHU_MARK_BANK_TEXT=true` (off by default) appends `bank_text.WORDING` to
+  each tool in `BANK_TEXT_TOOLS`, puts `OUTSIDE` in the server instructions (the
+  rest does not fit in 512 characters) and adds Akahu's `meta.other_account` to
+  rows that have one, masked by the same setting as the user's own accounts.
+  Never fill `other_account` from the description. Off, output must not change
+  by a byte. A new tool that returns bank text goes in `BANK_TEXT_TOOLS`. The
+  comparison imports the wording, so run it again before changing a word.
 - Pending items are `PendingTransaction` (no `_id`); output them with
   `summarise_pending`.
 - Tokens are `SecretStr`; call `get_secret_value()` only where headers are

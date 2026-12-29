@@ -589,6 +589,19 @@ def test_startup_banner_when_readonly(fake_env: None, caplog: pytest.LogCaptureF
     blob = "\n".join(r.message for r in caplog.records)
     assert "read-only" in blob.lower()
     assert "Account numbers are shown in full" in blob
+    assert "AKAHU_MARK_BANK_TEXT" not in blob
+
+
+def test_startup_banner_says_when_bank_text_is_marked(
+    fake_env: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from nz_openbank_mcp.server import log_startup_banner
+
+    monkeypatch.setenv("AKAHU_MARK_BANK_TEXT", "true")
+    with caplog.at_level(logging.INFO, logger="nz_openbank_mcp.server"):
+        log_startup_banner()
+    blob = "\n".join(r.message for r in caplog.records)
+    assert "show the other party's account number" in blob
 
 
 def test_startup_banner_says_when_accounts_are_masked(
@@ -914,24 +927,33 @@ def test_http_main_reports_bad_oauth_settings_without_secrets(
     assert "too-short-signing-secret" not in lines[0]
 
 
-def test_configure_logging_suppresses_sensitive_http_client_logs() -> None:
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+def test_configure_logging_suppresses_sensitive_http_logs(level: str) -> None:
     from nz_openbank_mcp.server import configure_logging
 
     old_levels = {
         logger_name: logging.getLogger(logger_name).level
-        for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2", "uvicorn.access")
+        for logger_name in (
+            "httpx",
+            "httpcore",
+            "httpx2",
+            "httpcore2",
+            "uvicorn.access",
+            "sse_starlette",
+        )
     }
     try:
         for logger_name in old_levels:
             logging.getLogger(logger_name).setLevel(logging.NOTSET)
 
-        configure_logging("INFO")
+        configure_logging(level)
 
         for logger_name in old_levels:
             assert logging.getLogger(logger_name).level == logging.WARNING
+        assert not logging.getLogger("sse_starlette.sse").isEnabledFor(logging.DEBUG)
     finally:
-        for logger_name, level in old_levels.items():
-            logging.getLogger(logger_name).setLevel(level)
+        for logger_name, previous in old_levels.items():
+            logging.getLogger(logger_name).setLevel(previous)
 
 
 def test_main_constructs_and_runs(fake_env: None, monkeypatch: pytest.MonkeyPatch) -> None:

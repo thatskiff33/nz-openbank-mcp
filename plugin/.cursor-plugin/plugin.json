@@ -48,6 +48,12 @@
         "title": "Mask account numbers",
         "description": "When 'true', account numbers show only the bank code, last four digits and suffix. Default 'false' shows them in full. Transaction descriptions are never masked.",
         "default": "false"
+      },
+      "AKAHU_MARK_BANK_TEXT": {
+        "type": "string",
+        "title": "Warn that bank labels are not proof",
+        "description": "When 'true', asks the assistant not to take transaction descriptions as fact, and adds the other party's account number to transactions, which sends it to your AI provider. Expect more caveats in answers. A request, not a control. Default 'false'.",
+        "default": "false"
       }
     },
     "required": [
@@ -68,7 +74,8 @@
         "AKAHU_APP_TOKEN": "${AKAHU_APP_TOKEN:-}",
         "AKAHU_READ_ONLY": "${AKAHU_READ_ONLY:-true}",
         "AKAHU_AUTOMATION_BYPASS": "${AKAHU_AUTOMATION_BYPASS:-false}",
-        "AKAHU_MASK_ACCOUNTS": "${AKAHU_MASK_ACCOUNTS:-false}"
+        "AKAHU_MASK_ACCOUNTS": "${AKAHU_MASK_ACCOUNTS:-false}",
+        "AKAHU_MARK_BANK_TEXT": "${AKAHU_MARK_BANK_TEXT:-false}"
       }
     }
   }

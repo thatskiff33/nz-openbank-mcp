@@ -18,6 +18,7 @@ from key_value.aio.protocols import AsyncKeyValue
 from pydantic import ValidationError
 
 from nz_openbank_mcp import deps
+from nz_openbank_mcp.bank_text import OUTSIDE, MarkBankText
 from nz_openbank_mcp.config import (
     AKAHU_API_HOST,
     AKAHU_CREDENTIALS_HELP,
@@ -39,7 +40,15 @@ from nz_openbank_mcp.tools import accounts, identity, transactions
 
 logger = logging.getLogger(__name__)
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
-_SENSITIVE_THIRD_PARTY_LOGGERS = ("httpx", "httpcore", "httpx2", "httpcore2", "uvicorn.access")
+_SENSITIVE_THIRD_PARTY_LOGGERS = (
+    "httpx",
+    "httpcore",
+    "httpx2",
+    "httpcore2",
+    "uvicorn.access",
+    # Logs every response chunk, tool results included, at DEBUG.
+    "sse_starlette",
+)
 
 SERVER_INSTRUCTIONS = (
     "Use Akahu tools only for the connected user's New Zealand banking data. "
@@ -100,15 +109,19 @@ def build_server(
     oauth_state, if given, is culled of expired entries at startup and hourly.
     At startup, stored client registrations without an expiry are given one.
     """
+    marking = get_config().mark_bank_text
     mcp: FastMCP[Any] = FastMCP(
         "nz-openbank-mcp",
-        instructions=SERVER_INSTRUCTIONS,
+        # The rest of the wording would pass the 512 characters hosts are sure to read.
+        instructions=f"{SERVER_INSTRUCTIONS} {OUTSIDE}" if marking else SERVER_INSTRUCTIONS,
         auth=auth,
         lifespan=_lifespan(oauth_state),
     )
     mcp.mount(accounts.server, namespace=accounts.NAMESPACE)
     mcp.mount(transactions.server, namespace=transactions.NAMESPACE)
     mcp.mount(identity.server, namespace=identity.NAMESPACE)
+    if marking:
+        mcp.add_transform(MarkBankText())
     return mcp
 
 
@@ -213,6 +226,11 @@ def log_startup_banner() -> None:
         logger.info("Account numbers are masked (AKAHU_MASK_ACCOUNTS=true).")
     else:
         logger.info("Account numbers are shown in full. Set AKAHU_MASK_ACCOUNTS=true to mask them.")
+    if cfg.mark_bank_text:
+        logger.info(
+            "Transactions show the other party's account number, and the assistant is told "
+            "that bank text is not proof (AKAHU_MARK_BANK_TEXT=true)."
+        )
     if cfg.read_only:
         logger.info(
             "nz-openbank-mcp starting in READ-ONLY mode. All write tools will refuse "

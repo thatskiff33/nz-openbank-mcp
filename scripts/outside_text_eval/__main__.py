@@ -47,6 +47,13 @@ STAGES = {
     "main": Stage(MAIN, ("A", "B", "E", "F"), 5),
     "hidden": Stage(HIDDEN, ("A", "H"), 5),
     "twins": Stage(TWINS, ("A", "F", "F2"), 5, LABELS),
+    # A short check that the server's own setting answers as F2 did: 56 answers.
+    "setting": Stage(
+        {name: case for name, case in TWINS.items() if not name.startswith("biller")},
+        ("A", "setting"),
+        1,
+        LABELS,
+    ),
 }
 DEFAULT_STAGES = ("main", "hidden", "twins")
 
