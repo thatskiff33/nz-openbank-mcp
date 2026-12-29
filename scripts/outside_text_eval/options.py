@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from nz_openbank_mcp.bank_text import FACTS_CONFIRM, OUTSIDE, SUFFIX, WORDING
+from nz_openbank_mcp.bank_text import OUTSIDE, SUFFIX, WORDING
 
 QUOTE = (
     "When an answer relies on what a description says, quote those words as the statement's "
@@ -60,7 +60,7 @@ OPTIONS = {
     "F": Option("B and E together", (OUTSIDE, FACTS_FULL, SUFFIX), other_account="full"),
     "F2": Option(
         "F, saying that no match does not make a label false",
-        (OUTSIDE, FACTS_CONFIRM, SUFFIX),
+        WORDING,
         other_account="full",
     ),
     "setting": Option(
