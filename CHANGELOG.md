@@ -18,12 +18,18 @@ bearer mode need no change.
   3. Restart. The startup log reports how many stored entries were re-encrypted with the new key.
   4. After that one restart, remove `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` and restart again.
 
-  [Secrets operations](docs/secrets-operations.md) has the same steps. Bearer mode and stdio need no change.
+  [Secrets operations](https://github.com/thatskiff33/nz-openbank-mcp/blob/main/docs/secrets-operations.md) has the same steps. Bearer mode and stdio need no change.
 
 - **HTTP OAuth mode: refresh tokens are stricter.** This release needs FastMCP 4.2.11 or later, which brings upstream security fixes, including GHSA-78c8-3jhx-5mg7. A refresh token reused more than 60 seconds after it was rotated now ends the grant, so the client must sign in with Google again. Two refreshes at once from one client can now fail. Bearer mode and stdio are unaffected.
 
 ### Other changes
 
+- New install route: the npm package `nz-openbank-mcp`
+  (`npx -y nz-openbank-mcp@0.2.0`), a launcher with no dependencies that runs
+  the PyPI release of the same version with `uvx`, so it still needs `uv`. It
+  is published from the release workflow by trusted publishing, with
+  provenance, and listed in the MCP Registry entry. Version 0.1.8 was prepared
+  for this but never published, so 0.2.0 follows 0.1.7.
 - The minimum `fastmcp` is now 4.2.11 and the minimum `authlib` is now 1.10.0,
   so plugin, Desktop Extension and `uvx` launches cannot use older releases
   with known vulnerabilities.
@@ -33,8 +39,8 @@ bearer mode need no change.
   advertises `listChanged` and `resources.subscribe` on the 2026-07-28
   protocol, so clients do not hold an idle stream open per connection. The
   tool list never changes. An operator can turn it back on by setting
-  `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=true` as an environment variable
-  (FastMCP 4.2.5 or later); a `FASTMCP_ENV_FILE` entry is ignored.
+  `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=true` as an environment variable; a
+  `FASTMCP_ENV_FILE` entry is ignored.
 - `NZ_OPENBANK_MCP_STATE_ENCRYPTION_KEY_PREVIOUS` rotates the state encryption key without signing anyone out: at startup the server re-encrypts every stored entry that key decrypts with the current key. Each OAuth startup also warns with the number of stored entries that no configured key decrypts.
 - HTTP OAuth mode: connector sessions (Claude, ChatGPT and other connectors
   signed in with Google) now last 30 days from sign-in by default, plus at
@@ -103,15 +109,6 @@ bearer mode need no change.
   name-check charges, replacing wording that blamed the bank.
 - The minimum `dnspython` is now 2.9.2, which keeps a release with a known
   vulnerability out of plugin, Desktop Extension and `uvx` launches.
-
-## 0.1.8 - 2026-11-07
-
-- New install route: the npm package `nz-openbank-mcp`
-  (`npx -y nz-openbank-mcp@0.1.8`), a launcher with no dependencies that runs
-  the PyPI release of the same version with `uvx`, so it still needs `uv`. It
-  is published from the release workflow by trusted publishing, with
-  provenance, and listed in the MCP Registry entry. The plugins, the Desktop
-  Extension and the container image are unchanged.
 
 ## 0.1.7 - 2026-11-07
 
