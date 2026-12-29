@@ -15,12 +15,19 @@ from fastmcp import Client
 from nz_openbank_mcp import deps
 from nz_openbank_mcp.bank_text import OUTSIDE, WORDING
 from nz_openbank_mcp.formatting import mask_account
-from nz_openbank_mcp.server import SERVER_INSTRUCTIONS, build_server
+from nz_openbank_mcp.server import build_server
 from tests.conftest import load_fixture
 
 ACCOUNT = "acc_chq_001"
 OTHER = "00-0000-0000099-001"
 MARKING = "\n\n" + " ".join(WORDING)
+UNMARKED_INSTRUCTIONS = (
+    "Use Akahu tools only for the connected user's New Zealand banking data. "
+    "For last-month transactions, call txn_get_transactions with explicit "
+    "start_date and end_date values. Prefer read tools. Write tools refresh "
+    "data or send support/identity requests and are guarded by read-only mode "
+    "and consent."
+)
 TOOLS: dict[str, dict[str, Any]] = {
     "txn_get_transactions": {},
     "txn_get_transaction": {"transaction_id": "txn_a"},
@@ -138,13 +145,13 @@ async def test_the_setting_adds_only_the_wording_to_what_a_host_reads_first(
 
     monkeypatch.delenv("AKAHU_MARK_BANK_TEXT")
     instructions, off = await _sent_at_connect()
-    assert instructions == SERVER_INSTRUCTIONS
+    assert instructions == UNMARKED_INSTRUCTIONS
     assert "other_account" not in json.dumps(off)
 
     monkeypatch.setenv("AKAHU_MARK_BANK_TEXT", "true")
     get_config.cache_clear()
     instructions, on = await _sent_at_connect()
-    assert instructions == f"{SERVER_INSTRUCTIONS} {OUTSIDE}"
+    assert instructions == f"{UNMARKED_INSTRUCTIONS} {OUTSIDE}"
     assert len(instructions) <= 512  # Hosts may read no further.
     marked = {
         name: {**off[name], "description": off[name]["description"] + MARKING} for name in TOOLS
@@ -154,7 +161,7 @@ async def test_the_setting_adds_only_the_wording_to_what_a_host_reads_first(
     # The marking must not stay on a tool once a server is built without it.
     monkeypatch.delenv("AKAHU_MARK_BANK_TEXT")
     get_config.cache_clear()
-    assert await _sent_at_connect() == (SERVER_INSTRUCTIONS, off)
+    assert await _sent_at_connect() == (UNMARKED_INSTRUCTIONS, off)
 
 
 # ---------- on ----------
