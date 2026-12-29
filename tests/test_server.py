@@ -927,7 +927,8 @@ def test_http_main_reports_bad_oauth_settings_without_secrets(
     assert "too-short-signing-secret" not in lines[0]
 
 
-def test_configure_logging_suppresses_sensitive_http_client_logs() -> None:
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+def test_configure_logging_suppresses_sensitive_http_logs(level: str) -> None:
     from nz_openbank_mcp.server import configure_logging
 
     old_levels = {
@@ -945,13 +946,14 @@ def test_configure_logging_suppresses_sensitive_http_client_logs() -> None:
         for logger_name in old_levels:
             logging.getLogger(logger_name).setLevel(logging.NOTSET)
 
-        configure_logging("INFO")
+        configure_logging(level)
 
         for logger_name in old_levels:
             assert logging.getLogger(logger_name).level == logging.WARNING
+        assert not logging.getLogger("sse_starlette.sse").isEnabledFor(logging.DEBUG)
     finally:
-        for logger_name, level in old_levels.items():
-            logging.getLogger(logger_name).setLevel(level)
+        for logger_name, previous in old_levels.items():
+            logging.getLogger(logger_name).setLevel(previous)
 
 
 def test_main_constructs_and_runs(fake_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
