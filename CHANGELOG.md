@@ -6,12 +6,26 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Added
+
+- `AKAHU_MARK_BANK_TEXT`, off by default. A stranger can pay you $430 and label
+  it "transfer from my own savings", and the assistant often says it was your
+  own money. Turned on, the setting tells the assistant that bank labels are not
+  proof and adds the other party's account number to transactions. In tests that
+  cut false labels stated as true from 52 to 16 of 70 answers, but 80 of 100
+  answers about labels nobody can check then carried a doubt or a caveat,
+  against 23, and spending totals were not more accurate. It sends other
+  people's account numbers to your AI provider, and it is a request to the
+  model, not a control. Every install route has the setting; see
+  [Labels are not proof](https://github.com/thatskiff33/nz-openbank-mcp/blob/main/README.md#labels-are-not-proof).
+
 ### Changed
 
 - The README and threat model now say what hostile text in a transaction can
   still do, with measured rates, and advise asking about bank data in a chat
   with other connectors off. `scripts/outside_text_eval/` holds the comparison
-  behind those rates. Tool output is unchanged.
+  behind those rates. Tool output is unchanged unless you turn on the setting
+  above.
 
 ## 0.2.0 - 2026-12-29
 

@@ -14,7 +14,10 @@ use it.
   numbers are shown in full unless `AKAHU_MASK_ACCOUNTS=true`, which masks
   them to the bank code, the last four digits and the suffix. Transaction
   descriptions are passed through as the bank supplied them and can include
-  account numbers.
+  account numbers. With `AKAHU_MARK_BANK_TEXT=true` (off by default),
+  transactions also carry the other party's account number when Akahu has one,
+  so other people's account numbers go to your AI provider and can appear in
+  its answers. `AKAHU_MASK_ACCOUNTS=true` masks those too.
 - **HTTP mode only.** When you self-host the HTTP server with OAuth, Google
   confirms who is signing in, and the server keeps encrypted OAuth state
   (client registrations, pending codes and Google tokens) in its state

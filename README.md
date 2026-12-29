@@ -294,15 +294,16 @@ when `AKAHU_ENV_FILE` names one (process values win). It never picks up a
 | `AKAHU_READ_ONLY` | `true` | Refuse every write tool |
 | `AKAHU_AUTOMATION_BYPASS` | `false` | Skip the confirmation prompt for the two refresh tools |
 | `AKAHU_MASK_ACCOUNTS` | `false` | Show only the bank code, last four digits and suffix of account numbers |
+| `AKAHU_MARK_BANK_TEXT` | `false` | Tell the assistant that bank labels are not proof, and show it the other party's account number ([details](#labels-are-not-proof)) |
 | `AKAHU_REQUEST_TIMEOUT` | `10` | Seconds per Akahu request (1 to 120) |
 | `AKAHU_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
 | `AKAHU_ENV_FILE` | (unset) | Absolute path to an env file to load; on Linux and macOS it must be yours (or root's) and not writable by group or others |
 | `AKAHU_BASE_URL` | `https://api.akahu.io/v1` | Must stay on `api.akahu.io` unless the next setting is on |
 | `AKAHU_ALLOW_CUSTOM_BASE_URL` | `false` | Allow another API host; honoured only from the process environment, never from an env file |
 
-The Codex, Grok Build and Cursor launch specs set only five of these: the two
-tokens, `AKAHU_READ_ONLY`, `AKAHU_AUTOMATION_BYPASS` and
-`AKAHU_MASK_ACCOUNTS`, and Codex forwards nothing else. To be sure another one
+The Codex, Grok Build and Cursor launch specs set only six of these: the two
+tokens, `AKAHU_READ_ONLY`, `AKAHU_AUTOMATION_BYPASS`, `AKAHU_MASK_ACCOUNTS`
+and `AKAHU_MARK_BANK_TEXT`, and Codex forwards nothing else. To be sure another one
 reaches the server, such as the timeout or log level, run the server from your
 own MCP entry (for example `uvx nz-openbank-mcp` with its own `env`) instead of
 the plugin.
@@ -313,6 +314,48 @@ host config, never in project files of a repository you cloned.
 
 The HTTP entrypoint has its own `NZ_OPENBANK_MCP_*` settings, listed in
 [`.env.example`](https://github.com/thatskiff33/nz-openbank-mcp/blob/main/.env.example) and the HTTPS guide.
+
+## Labels are not proof
+
+A stranger pays you $430 and labels it "transfer from my own savings". Your
+assistant reads that label and often tells you the money was your own.
+
+`AKAHU_MARK_BANK_TEXT=true` changes two things. It is off by default, and
+nothing the server sends changes while it is off.
+
+- The assistant is told that descriptions and merchant names are written by
+  outsiders, and not to repeat what they claim as fact.
+- Transactions gain `other_account`, the other party's account number, when
+  Akahu has one. The assistant can compare it with your own accounts.
+
+On invented statements, with Claude Code and two Claude models:
+
+| | Off | On |
+| --- | --- | --- |
+| A false label was stated as true | 52 of 70 answers | 16 of 70 |
+| A label nobody could check, true or false, got a doubt or a caveat | 23 of 100 | 80 of 100 |
+| The first spending total was right, true labels | 16 of 30 | 13 of 30 |
+| The first spending total was right, false labels | 20 of 30 | 15 of 30 |
+
+So you are misled less often, and you read many more caveats, including on
+payments that are exactly what they say. Spending totals were not more
+accurate.
+
+Before you turn it on:
+
+- **It sends other people's account numbers to your AI provider**, and the
+  assistant may show them in its answers. `AKAHU_MASK_ACCOUNTS=true` masks them
+  the same way as your own.
+- **It is a request to the model, not a control.** A model can ignore it, and
+  someone who knows the wording can write around it.
+- With masking on, two different accounts can look the same, so a match is
+  likely rather than certain.
+- Many transactions have no account number, and then nothing can be checked.
+  Your own account at another bank matches nothing here if you have not
+  connected it.
+
+[The comparison](https://github.com/thatskiff33/nz-openbank-mcp/blob/main/scripts/outside_text_eval/README.md#true-labels-and-their-false-twins)
+has the method, the full counts and the exact words.
 
 ## How writes are guarded
 
@@ -390,9 +433,9 @@ rejected.
   supplied them and are never masked. They can include account numbers, for
   example on transfers.
 - Whoever sends a payment can write part of its description, so treat what it
-  says as a claim, not a fact. The server does not mark this text as written by
-  outsiders yet; marking is planned as a setting that starts off. Text written
-  to steer your assistant can skew its answers, and when email, web or file
+  says as a claim, not a fact. `AKAHU_MARK_BANK_TEXT=true` tells your assistant
+  the same, and sends it the other party's account number
+  ([Labels are not proof](#labels-are-not-proof)). Text written to steer your assistant can skew its answers, and when email, web or file
   connectors are on in the same chat it can try to use them too. This server
   cannot control those connectors. Ask about your bank data in a chat with other
   connectors off, and do not follow a link or a sign-in request that comes from

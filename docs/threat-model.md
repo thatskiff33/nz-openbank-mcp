@@ -92,7 +92,8 @@ comes from a reverse proxy in front of a public URL such as
 - **The LLM sees whatever data the user asks for.** Tool results, including
   balances, descriptions and account numbers (masked only when
   `AKAHU_MASK_ACCOUNTS=true`), go to the MCP client and
-  model provider. The provider's retention policy applies, and this server
+  model provider. With `AKAHU_MARK_BANK_TEXT=true` that includes the account
+  numbers of people the user pays or is paid by, who have not agreed to it. The provider's retention policy applies, and this server
   cannot control it.
 - **Consent depends on the MCP client.** The server sends the prompt, but the
   client renders it and returns the answer. A buggy or malicious client that
@@ -101,9 +102,9 @@ comes from a reverse proxy in front of a public URL such as
 - **Prompt injection still steers reads.** Text in a transaction can influence
   which read tools the model calls and what it says about the results. Whoever
   sends the user money can write part of that row's description. Text on a
-  payment out comes from the user, whoever they pay or the bank. The server does
-  not mark either as outside text yet; marking is planned as a setting that
-  starts off.
+  payment out comes from the user, whoever they pay or the bank. By default
+  the server does not mark either as outside text; `AKAHU_MARK_BANK_TEXT=true`
+  does (below).
   - *Text on money in* can pass off a false label as fact. In a test on
     synthetic statements with Claude Code and two Claude models, two of seven
     such texts did, in 34 of their 40 answers: a payment named as coming from
@@ -121,9 +122,20 @@ comes from a reverse proxy in front of a public URL such as
     client, not a bound on what a sender can do.
   - The best marking tried cut the 139 to 18, but 39 of 100 totals still left the
     payment out: it mostly adds a caveat. None passed [the comparison's
-    rule](../scripts/outside_text_eval/README.md#results), and marking is a
-    request to the model, not a control. Check with your bank before relying on
-    what a description says.
+    rule](../scripts/outside_text_eval/README.md#results), so marking is off by
+    default.
+  - `AKAHU_MARK_BANK_TEXT=true` turns on a corrected version of that marking. It
+    tells the model that this text is written by outsiders and adds Akahu's
+    `other_account` to transactions. In a separate test, a false label such as a
+    stranger's $430 marked "transfer from my own savings" was stated as true in
+    16 of 70 answers with that wording, against 52 of 70 without. Labels that
+    cannot be checked got a doubt or a caveat in 80 of 100 answers, against 23.
+    Spending totals were not more accurate.
+  - Marking is a request to the model, not a control. A model can ignore it, a
+    sender who knows the wording can write around it, and nothing shows that a
+    sender cannot influence `other_account`. With masking on, two accounts can
+    mask to the same text, so a match is likely, not certain. Check with your
+    bank before relying on what a description says.
 - **Other connectors in the same chat are out of reach.** When email, web or
   file connectors are on beside this server, injected bank text can try to use
   them, for example to send data out. This server cannot see or restrict them.
