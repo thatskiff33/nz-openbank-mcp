@@ -4,7 +4,7 @@ Notable changes per release. Full notes and downloads are on the
 [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
 Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.2.0 - 2026-12-21
+## 0.2.0 - 2026-12-29
 
 ### Upgrading
 
@@ -20,14 +20,14 @@ bearer mode need no change.
 
   [Secrets operations](docs/secrets-operations.md) has the same steps. Bearer mode and stdio need no change.
 
-- **HTTP OAuth mode: refresh tokens are stricter.** This release needs FastMCP 4.2.9 or later, which brings upstream security fixes, including GHSA-78c8-3jhx-5mg7. A refresh token reused more than 60 seconds after it was rotated now ends the grant, so the client must sign in with Google again. Two refreshes at once from one client can now fail. Bearer mode and stdio are unaffected.
+- **HTTP OAuth mode: refresh tokens are stricter.** This release needs FastMCP 4.2.11 or later, which brings upstream security fixes, including GHSA-78c8-3jhx-5mg7. A refresh token reused more than 60 seconds after it was rotated now ends the grant, so the client must sign in with Google again. Two refreshes at once from one client can now fail. Bearer mode and stdio are unaffected.
 
 ### Other changes
 
-- The minimum `fastmcp` is now 4.2.9 and the minimum `authlib` is now 1.9.11,
+- The minimum `fastmcp` is now 4.2.11 and the minimum `authlib` is now 1.10.0,
   so plugin, Desktop Extension and `uvx` launches cannot use older releases
   with known vulnerabilities.
-- Dependencies are updated, including FastMCP 4.2.9, authlib 1.9.11, httpx
+- Dependencies are updated, including FastMCP 4.2.11, authlib 1.10.0, httpx
   0.29.0 and cryptography 51.0.1.
 - The server no longer serves FastMCP's `subscriptions/listen` method or
   advertises `listChanged` and `resources.subscribe` on the 2026-07-28
