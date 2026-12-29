@@ -932,7 +932,14 @@ def test_configure_logging_suppresses_sensitive_http_client_logs() -> None:
 
     old_levels = {
         logger_name: logging.getLogger(logger_name).level
-        for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2", "uvicorn.access")
+        for logger_name in (
+            "httpx",
+            "httpcore",
+            "httpx2",
+            "httpcore2",
+            "uvicorn.access",
+            "sse_starlette",
+        )
     }
     try:
         for logger_name in old_levels:
