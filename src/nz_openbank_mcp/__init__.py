@@ -12,4 +12,4 @@ os.environ.setdefault("FASTMCP_ENV_FILE", os.devnull)
 # environment variable still wins; a FASTMCP_ENV_FILE entry does not.
 os.environ.setdefault("FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN", "false")
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

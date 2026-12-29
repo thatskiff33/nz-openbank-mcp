@@ -4,7 +4,10 @@ Notable changes per release. Full notes and downloads are on the
 [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
 Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.3.0 - 2026-12-30
+
+No install needs to act before upgrading. If you have run HTTP mode with
+`AKAHU_LOG_LEVEL=DEBUG`, read the entry under Fixed.
 
 ### Added
 
@@ -15,9 +18,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
   four kinds of false label, most of them on payments out, that cut labels stated
   as true from 52 to 16 of 70 answers. But 80 of 100 answers about labels nobody
   can check then carried a doubt or a caveat, against 23, and spending totals
-  were not more accurate. It sends other
-  people's account numbers to your AI provider, and it is a request to the
-  model, not a control. Every install route has the setting; see
+  were not more accurate. It sends other people's account numbers to your AI
+  provider, and it is a request to the model, not a control. Every install route has the setting; see
   [Labels are not proof](https://github.com/thatskiff33/nz-openbank-mcp/blob/main/README.md#labels-are-not-proof).
 
 ### Changed
