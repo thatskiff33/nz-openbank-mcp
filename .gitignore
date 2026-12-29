@@ -36,3 +36,6 @@ coverage.xml
 # Personal MCP wiring (project-scope auto-registration is a per-developer choice).
 # Anchored to repo root so plugin/.mcp.json (shipped to the marketplace) stays tracked.
 /.mcp.json
+
+# Answers and grades from scripts/outside_text_eval
+/outside_text_results/

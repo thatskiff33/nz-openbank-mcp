@@ -4,6 +4,15 @@ Notable changes per release. Full notes and downloads are on the
 [Releases page](https://github.com/thatskiff33/nz-openbank-mcp/releases).
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- The README and threat model now say what hostile text in a transaction can
+  still do, with measured rates, and advise asking about bank data in a chat
+  with other connectors off. `scripts/outside_text_eval/` holds the comparison
+  behind those rates. Tool output is unchanged.
+
 ## 0.2.0 - 2026-12-29
 
 ### Upgrading
