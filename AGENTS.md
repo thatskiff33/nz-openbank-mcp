@@ -283,6 +283,11 @@ packed tarball holds exactly the files in `npm/`.
 `ci.yml` runs on PRs, pushes to `main`, weekly and on dispatch. PRs run only
 the jobs their paths touch; other triggers run everything. The required
 checks are `ci-ok` and `no personal email addresses` from `pr-hygiene.yml`.
+The `protect-main` ruleset enforces them: `main` changes only by a squash-merged
+PR that is up to date, has both checks green and has no open review thread.
+Force-pushes and deleting `main` are refused, and nobody bypasses it. No
+approval is required (owner decision, 29 December 2026, #93). Releases still
+need the maintainer's approval of the `pypi` and `npm` environments.
 That check keeps personal addresses off `main`: it fails a PR whose commits
 are not authored and committed with a GitHub noreply address, or whose commit
 messages, added lines, title or body hold a personal address

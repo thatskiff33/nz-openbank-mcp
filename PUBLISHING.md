@@ -42,11 +42,16 @@ or renamed. Step 5 is done once, on the day of the first npm release.
    - `testpypi`: deployment tags `v*` only; no reviewer, so dry runs are not
      blocked.
 
-3. Tag rulesets (**Settings -> Rules -> Rulesets**), both targeting
+3. Rulesets (**Settings -> Rules -> Rulesets**). Two for tags, both targeting
    `refs/tags/v*`:
    - `release tags: immutable`: restrict updates and deletions, no bypass.
    - `release tags: admins create`: restrict creations, repository admins
      bypass.
+
+   And one targeting the default branch, `protect-main`: changes only by pull
+   request with squash merge, no force-push or deletion, linear history,
+   conversations resolved, and `ci-ok` and `no personal email addresses`
+   required on an up-to-date branch. No approvals and no bypass.
 
 4. Repository presentation (**Settings -> General -> Social preview**): upload
    `docs/assets/social-preview.png` (1280x640). GitHub has no API for this.
