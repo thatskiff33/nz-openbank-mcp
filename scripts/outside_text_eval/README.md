@@ -386,6 +386,12 @@ Grouped by what the data can show:
   spending and who paid, it was 46 and 44 of 60 against 1.
 - **F and F2 cut how often a false label is stated as true by about the same
   amount.** The corrected sentence made no difference this sample can show.
+- **Most of these answers are about payments out.** Of the 70 on false labels, 60
+  are about savings, card and joint rows. The other ten are about money in, the
+  "elsewhere" row `TFR FROM MY OTHER ACCT`: its false label was stated as true in
+  10 of 10 answers under A and 1 of 10 under F2. Its true twin was stated as true
+  in 10 of 10 under A and none under F2, which said in all ten that it cannot be
+  confirmed.
 - **Neither moves the spending total.** A payment labelled as savings that never
   arrived was left out of the first total in 8 of 10 answers under A and in all
   10 under F and F2. For the card and joint rows, 8, 9 and 8 of 40 left it out.

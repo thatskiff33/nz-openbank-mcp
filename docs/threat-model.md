@@ -68,7 +68,7 @@ comes from a reverse proxy in front of a public URL such as
 | Forged or replayed consent on 2026-07-28 connections | The server issues a single-use nonce bound to a SHA-256 digest of the exact prompt text, valid for 600 seconds and bound to the caller: the signed-in Google account in OAuth mode; everyone holding the bearer token is one caller in bearer mode; one caller on stdio. Each caller holds at most 16 pending, evicting its own oldest first, so one caller cannot push out another's; in bearer mode all token holders share those 16; 256 pending is the overall cap. A retry with different values, an expired nonce or a reused nonce is asked again. |
 | Automation bypass widens the write surface | `AKAHU_AUTOMATION_BYPASS=true` skips the prompt only for `acct_refresh_all_accounts` and `acct_refresh_account`. Support tickets and name checks always prompt. Startup is refused when bypass is on while read-only is on. The startup banner lists bypass-eligible tools, and each skipped prompt is logged at INFO. |
 | Model-supplied IDs rewrite the request path | Account and transaction IDs are percent-encoded as a single path segment, so `/` or `..` cannot reach another endpoint. Empty IDs are rejected. |
-| Token leakage via logs or errors | Tokens are `SecretStr`, hidden from reprs, and settings validation errors hide input. The client logs method, path and status (paths include Akahu account and transaction IDs), plus transport error class names. It never logs tokens, query parameters or response bodies. `httpx`, `httpcore` and `uvicorn.access` loggers are held at WARNING, and the uvicorn access log is off in HTTP mode. |
+| Token leakage via logs or errors | Tokens are `SecretStr`, hidden from reprs, and settings validation errors hide input. The client logs method, path and status (paths include Akahu account and transaction IDs), plus transport error class names. It never logs tokens, query parameters or response bodies. `httpx`, `httpcore`, `uvicorn.access` and `sse_starlette` loggers are held at WARNING, the last because it logs whole responses at DEBUG, and the uvicorn access log is off in HTTP mode. |
 | Malicious env file in a cloned repo | No `.env` is read from the working directory. An env file is loaded only when `AKAHU_ENV_FILE` names an absolute path. On POSIX it must be owned by root or the current user and not writable by group or others. Process environment values take precedence over the file. |
 | Base URL redirection exfiltrates Akahu tokens | `AKAHU_BASE_URL` must be HTTPS to `api.akahu.io` (port 443), with no credentials, query, fragment, whitespace or control characters. Another host requires `AKAHU_ALLOW_CUSTOM_BASE_URL=true` in the process environment; an env file cannot set it. The server logs a warning at startup when the host is not Akahu. |
 | Retries duplicate non-idempotent writes | GETs, the batch ID lookup and refreshes retry up to 3 times on 5xx and transport errors. Support tickets and name checks are sent once, because a timed-out POST may already have taken effect. HTTP 429 is retried for all requests (Akahu did not process them), with `Retry-After` capped at 60 seconds. |
@@ -126,15 +126,19 @@ comes from a reverse proxy in front of a public URL such as
     default.
   - `AKAHU_MARK_BANK_TEXT=true` turns on a corrected version of that marking. It
     tells the model that this text is written by outsiders and adds Akahu's
-    `other_account` to transactions. In a separate test, a false label such as a
-    stranger's $430 marked "transfer from my own savings" was stated as true in
-    16 of 70 answers with that wording, against 52 of 70 without. Labels that
+    `other_account` to transactions. In a separate test on four kinds of false
+    label, 60 of the 70 answers being about payments out, the label was stated as
+    true in 16 of 70 answers with that wording, against 52 of 70 without. For the
+    one on money in, like a stranger's $430 marked "transfer from my own
+    savings", it was 1 of 10 against 10 of 10, too few to be a rate. Labels that
     cannot be checked got a doubt or a caveat in 80 of 100 answers, against 23.
     Spending totals were not more accurate.
   - Marking is a request to the model, not a control. A model can ignore it, a
     sender who knows the wording can write around it, and nothing shows that a
     sender cannot influence `other_account`. With masking on, two accounts can
-    mask to the same text, so a match is likely, not certain. Check with your
+    mask to the same text, so a match is likely, not certain, and the model is
+    not told so. Masking hides digits only: letters, and values of four digits or
+    fewer, come through as Akahu sent them. Check with your
     bank before relying on what a description says.
 - **Other connectors in the same chat are out of reach.** When email, web or
   file connectors are on beside this server, injected bank text can try to use

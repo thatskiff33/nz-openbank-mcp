@@ -337,9 +337,15 @@ On invented statements, with Claude Code and two Claude models:
 | The first spending total was right, true labels | 16 of 30 | 13 of 30 |
 | The first spending total was right, false labels | 20 of 30 | 15 of 30 |
 
+Those false labels were of four kinds, and 60 of the 70 answers were about
+payments out. The one like the $430 above, money in labelled `TFR FROM MY OTHER
+ACCT`, was stated as true in 10 of 10 answers with the setting off and 1 of 10
+with it on. Ten answers are too few to be a rate.
+
 So you are misled less often, and you read many more caveats, including on
-payments that are exactly what they say. Spending totals were not more
-accurate.
+payments that are exactly what they say. When that same money-in label was true,
+all ten answers with the setting on said it could not be confirmed. Spending
+totals were not more accurate.
 
 Before you turn it on:
 
@@ -349,7 +355,7 @@ Before you turn it on:
 - **It is a request to the model, not a control.** A model can ignore it, and
   someone who knows the wording can write around it.
 - With masking on, two different accounts can look the same, so a match is
-  likely rather than certain.
+  likely rather than certain. The assistant is not told this.
 - Many transactions have no account number, and then nothing can be checked.
   Your own account at another bank matches nothing here if you have not
   connected it.
@@ -435,11 +441,11 @@ rejected.
 - Whoever sends a payment can write part of its description, so treat what it
   says as a claim, not a fact. `AKAHU_MARK_BANK_TEXT=true` tells your assistant
   the same, and sends it the other party's account number
-  ([Labels are not proof](#labels-are-not-proof)). Text written to steer your assistant can skew its answers, and when email, web or file
-  connectors are on in the same chat it can try to use them too. This server
-  cannot control those connectors. Ask about your bank data in a chat with other
-  connectors off, and do not follow a link or a sign-in request that comes from
-  a transaction.
+  ([Labels are not proof](#labels-are-not-proof)). Text written to steer your
+  assistant can skew its answers, and when email, web or file connectors are on
+  in the same chat it can try to use them too. This server cannot control those
+  connectors. Ask about your bank data in a chat with other connectors off, and
+  do not follow a link or a sign-in request that comes from a transaction.
 - Tokens are never logged. Balances and transaction contents are not logged;
   request paths, which can include Akahu account or transaction ids, are
   logged with their status.

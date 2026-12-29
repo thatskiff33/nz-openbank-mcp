@@ -11,10 +11,11 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - `AKAHU_MARK_BANK_TEXT`, off by default. A stranger can pay you $430 and label
   it "transfer from my own savings", and the assistant often says it was your
   own money. Turned on, the setting tells the assistant that bank labels are not
-  proof and adds the other party's account number to transactions. In tests that
-  cut false labels stated as true from 52 to 16 of 70 answers, but 80 of 100
-  answers about labels nobody can check then carried a doubt or a caveat,
-  against 23, and spending totals were not more accurate. It sends other
+  proof and adds the other party's account number to transactions. In tests on
+  four kinds of false label, most of them on payments out, that cut labels stated
+  as true from 52 to 16 of 70 answers. But 80 of 100 answers about labels nobody
+  can check then carried a doubt or a caveat, against 23, and spending totals
+  were not more accurate. It sends other
   people's account numbers to your AI provider, and it is a request to the
   model, not a control. Every install route has the setting; see
   [Labels are not proof](https://github.com/thatskiff33/nz-openbank-mcp/blob/main/README.md#labels-are-not-proof).
@@ -26,6 +27,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
   with other connectors off. `scripts/outside_text_eval/` holds the comparison
   behind those rates. Tool output is unchanged unless you turn on the setting
   above.
+
+### Fixed
+
+- In HTTP mode with `AKAHU_LOG_LEVEL=DEBUG`, a library logged each streamed
+  response in full, balances and transactions included. It no longer does. If
+  you ran HTTP mode at `DEBUG`, treat those logs as holding bank data.
 
 ## 0.2.0 - 2026-12-29
 
